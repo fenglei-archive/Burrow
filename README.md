@@ -11,10 +11,11 @@
 
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
-| Android | Burrow | 10.0.15 | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v10.0.15/Burrow-v10.0.15.apk) |
+| Android | Burrow | 10.0.16 | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v10.0.16/Burrow-v10.0.16.apk) |
 | Windows 10/11 x64 | burrowin | 0.1.0 | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.1.0/burrowin-v0.1.0-win64.zip) |
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。
+- 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 才在主页弹窗提示。
 - burrowin Windows 包自带 JRE 17 与 Tor Expert Bundle，解压后双击 `burrowin.bat`；暂未自动更新。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
