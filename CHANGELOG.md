@@ -1,5 +1,16 @@
 # Burrow 更新日志
 
+## burrowin 0.2.2（Windows 桌面版，2026-12-29）
+
+从 **burrowin 0.2.1** 到 **0.2.2**，补上可直接双击的 EXE 和安装程序：
+
+- 便携 zip 新增原生 `burrowin.exe` 启动器，双击无控制台启动内置 JRE
+- 新增 `burrowin-v0.2.2-win64-setup.exe` NSIS 安装程序
+- 默认安装到 `%LOCALAPPDATA%\Programs\burrowin`，创建开始菜单/桌面快捷方式和卸载项
+- 卸载保留 `%APPDATA%\burrowin` 用户数据
+- 自动更新继续使用 zip + SHA-256；0.2.1 用户可自动升级到 0.2.2
+- 详细说明见 [RELEASE_NOTES_v0.2.2.md](RELEASE_NOTES_v0.2.2.md)
+
 ## burrowin 0.2.1（Windows 桌面版，2026-12-29）
 
 从 **burrowin 0.2.0** 到 **0.2.1**，补上 Windows 自动更新器：
