@@ -1,3 +1,7 @@
+## Burrow v11 alpha.9（11.0.0-alpha.9，预发布）
+
+Burrow v11 alpha.9：数据库 v4 增加 live_messages 和 all_messages 视图；当前控制器新私聊实时写入新库，设置“本地会话库”可同时查看迁移旧消息和新的私聊消息。旧 JSON 仍是当前聊天读取来源，群消息和发送路径下一阶段切换。
+
 ## Burrow v11 alpha.8（11.0.0-alpha.8，预发布）
 
 Burrow v11 alpha.8：设置新增“本地会话库（只读）”，展示已迁移到新 SQLite 的多个会话和消息，验证重开 App 后数据仍在。旧 JSON 和旧控制器继续使用；发送、群切换、网络多会话下一阶段接入。
