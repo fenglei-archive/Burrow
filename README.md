@@ -16,7 +16,7 @@
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。
 - 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 才在主页弹窗提示。
-- 实验预发布：[v11.0.0-alpha.9](https://github.com/fenglei-archive/Burrow/releases/tag/v11.0.0-alpha.9)（I2P + Tor 并存实验，内置 i2pd 3.0.0 路由，不需要另装 i2pd；群聊仍走 Tor；不进入稳定版 App 更新提示）。
+- 实验预发布：[v11.0.0-alpha.10](https://github.com/fenglei-archive/Burrow/releases/tag/v11.0.0-alpha.10)（I2P + Tor 并存实验，内置 i2pd 3.0.0 路由，不需要另装 i2pd；群聊仍走 Tor；不进入稳定版 App 更新提示）。
 - burrowin Windows 包自带 JRE 17 与 Tor Expert Bundle，解压后双击 `burrowin.bat`；暂未自动更新。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
