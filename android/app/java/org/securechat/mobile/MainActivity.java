@@ -117,6 +117,10 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private Updater.Info pendingInstallInfo;
     private Updater.Info pendingUpdatePrompt;
     private boolean updateDialogShowing;
+    private Updater.Info forceUpdateInfo;
+    private Dialog forceUpdateDialog;
+    private boolean forceUpdateChecking;
+    private boolean pendingInstallForced;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -152,6 +156,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
         updatePromptListener = info -> runOnUiThread(() -> onUpdateAvailable(info));
         Updater.setPromptListener(updatePromptListener);
         Updater.startPeriodic(getApplicationContext());
+        checkForcedUpdateOnStartup();
         controller.publishMyProfile();
         Diag.log(this, "onCreate end");
         if (savedInstanceState != null) {
@@ -184,6 +189,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
             renderChat();
         } else {
             showCurrentScreen();
+            maybeShowForceUpdateDialog();
         }
     }
 
@@ -197,6 +203,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
         Updater.Info pending = Updater.takePendingUpdate(this);
         if (pending != null) pendingUpdatePrompt = pending;
         maybeShowPendingUpdatePrompt();
+        maybeShowForceUpdateDialog();
         if (settingsOpen && !inChat && content != null) showCurrentScreen();
     }
 
@@ -2143,6 +2150,20 @@ public class MainActivity extends Activity implements GroupController.Listener {
                 }), matchWrap(10));
         inner.addView(actionRow("I2P 通道状态", i2pStatusSummary(), v -> showI2pInfoDialog()),
                 matchWrap(10));
+        inner.addView(actionRow("重启 I2P 路由", "重新启动内置 i2pd 并重建 I2P 会话",
+                v -> {
+                    if (!Prefs.i2pEnabled(this)) {
+                        toast("请先开启 Tor / I2P 自动双通道");
+                        return;
+                    }
+                    if ("idle".equals(controller.getStatus())) {
+                        toast("节点未启动，启动会话后会自动连接 I2P");
+                        return;
+                    }
+                    controller.restartI2pIfRunning();
+                    toast("正在重启 I2P 路由…");
+                    v.postDelayed(this::showCurrentScreen, 100L);
+                }), matchWrap(10));
 
         inner.addView(settingsSectionLabel("会话与同步"));
         inner.addView(actionRow("会话中心", sessionRegistrySummary(),
@@ -2677,10 +2698,17 @@ public class MainActivity extends Activity implements GroupController.Listener {
         Updater.Info info = pendingInstallInfo;
         if (info == null) return;
         pendingInstallInfo = null;
+        boolean forced = pendingInstallForced;
+        pendingInstallForced = false;
         if (Updater.canRequestPackageInstalls(this)) {
-            showUpdateDialog(info, true);
+            if (forced) showForceUpdateDialog(info, true);
+            else showUpdateDialog(info, true);
         } else {
             toast("未开启安装权限，无法更新");
+            if (forced) {
+                forceUpdateInfo = info;
+                maybeShowForceUpdateDialog();
+            }
         }
     }
 
@@ -2719,10 +2747,9 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private void onUpdateAvailable(Updater.Info info) {
         if (info == null || isFinishing() || isDestroyed()) return;
         if (info.versionCode <= Updater.installedVersionCode(this)) return;
-        if (Prefs.updatePromptedCode(this) >= info.versionCode) return;
+        forceUpdateInfo = info;
         if (!inChat && "messages".equals(tab) && !settingsOpen) {
-            Prefs.setUpdatePromptedCode(this, info.versionCode);
-            showUpdateDialog(info, false);
+            maybeShowForceUpdateDialog();
         } else {
             pendingUpdatePrompt = info;
         }
@@ -2734,9 +2761,95 @@ public class MainActivity extends Activity implements GroupController.Listener {
         if (inChat || settingsOpen || !"messages".equals(tab)) return;
         pendingUpdatePrompt = null;
         if (info.versionCode <= Updater.installedVersionCode(this)) return;
-        if (Prefs.updatePromptedCode(this) >= info.versionCode) return;
-        Prefs.setUpdatePromptedCode(this, info.versionCode);
-        showUpdateDialog(info, false);
+        forceUpdateInfo = info;
+        maybeShowForceUpdateDialog();
+    }
+
+    /** 启动时立即查一次稳定版；失败不阻塞离线使用，发现新版本则进入强制更新。 */
+    private void checkForcedUpdateOnStartup() {
+        if (forceUpdateChecking) return;
+        forceUpdateChecking = true;
+        Updater.check(this, (info, hasUpdate, error) -> {
+            forceUpdateChecking = false;
+            if (isFinishing() || isDestroyed()) return;
+            if (error != null || !hasUpdate || info == null) return;
+            if (info.versionCode <= Updater.installedVersionCode(this)) return;
+            forceUpdateInfo = info;
+            pendingUpdatePrompt = info;
+            maybeShowForceUpdateDialog();
+        });
+    }
+
+    private void maybeShowForceUpdateDialog() {
+        Updater.Info info = forceUpdateInfo;
+        if (info == null || isFinishing() || isDestroyed()) return;
+        if (info.versionCode <= Updater.installedVersionCode(this)) {
+            forceUpdateInfo = null;
+            return;
+        }
+        if (inChat || settingsOpen || !"messages".equals(tab)) return;
+        if (forceUpdateDialog != null && forceUpdateDialog.isShowing()) return;
+        showForceUpdateDialog(info, false);
+    }
+
+    private void showForceUpdateDialog(final Updater.Info info, final boolean autoDownload) {
+        if (info == null || isFinishing() || isDestroyed()) return;
+        if (forceUpdateDialog != null && forceUpdateDialog.isShowing()) return;
+        final Dlg d = createDialog("必须更新", null);
+        forceUpdateDialog = d.dialog;
+        d.dialog.setCancelable(false);
+        d.dialog.setCanceledOnTouchOutside(false);
+
+        final TextView status = new TextView(this);
+        status.setTextSize(13);
+        status.setTextColor(p.muted);
+        status.setLineSpacing(dp(2), 1f);
+        String notes = info.notes == null || info.notes.trim().isEmpty()
+                ? "（无更新说明）" : info.notes.trim();
+        if (notes.length() > 700) {
+            notes = notes.substring(0, 700) + "\n…";
+        }
+        status.setText("当前版本 V" + installedVersionName()
+                + "，最新稳定版 V" + info.versionName + " 已发布。\n\n"
+                + notes + "\n\n此版本要求更新后才能继续使用。");
+        d.box.addView(status, matchWrap(8));
+
+        final ProgressBar progress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        d.box.addView(progress, matchWrap(8));
+
+        final boolean[] downloading = new boolean[]{false};
+        final TextView install = filledButton("立即更新", p.accent, p.onAccent);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        TextView exit = outlineButton("退出应用", p.text,
+                v -> finishAndRemoveTask());
+        buttons.addView(exit);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.leftMargin = dp(8);
+        buttons.addView(install, ilp);
+        d.box.addView(buttons, matchWrap(12));
+
+        install.setOnClickListener(v -> {
+            if (downloading[0]) return;
+            if (!Updater.canRequestPackageInstalls(this)) {
+                pendingInstallInfo = info;
+                pendingInstallForced = true;
+                status.setText("需要允许 Burrow 安装未知应用；授权返回后会自动继续更新。");
+                d.dialog.dismiss();
+                openInstallPermissionSettings();
+                return;
+            }
+            startUpdateDownload(info, status, progress, install, downloading);
+        });
+        d.dialog.setOnDismissListener(x -> {
+            if (forceUpdateDialog == d.dialog) forceUpdateDialog = null;
+        });
+        if (autoDownload) install.postDelayed(install::performClick, 300L);
     }
 
     private void showAboutDialog() {
@@ -3219,7 +3332,14 @@ public class MainActivity extends Activity implements GroupController.Listener {
         if (intent == null) return;
         if (intent.getBooleanExtra(Updater.EXTRA_OPEN_UPDATE, false)) {
             intent.removeExtra(Updater.EXTRA_OPEN_UPDATE);
-            showUpdateDialog();
+            Updater.Info pending = Updater.takePendingUpdate(this);
+            if (pending != null) {
+                forceUpdateInfo = pending;
+                pendingUpdatePrompt = pending;
+                maybeShowForceUpdateDialog();
+            } else {
+                checkForcedUpdateOnStartup();
+            }
         }
         String key = intent.getStringExtra(EXTRA_OPEN_CHAT);
         if (key == null || key.isEmpty()) return;
@@ -3351,6 +3471,18 @@ public class MainActivity extends Activity implements GroupController.Listener {
             }
             return false;
         });
+        chatInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) scrollChatToBottomSoon();
+        });
+        chatInput.setOnClickListener(v -> scrollChatToBottomSoon());
+        chatScroll.addOnLayoutChangeListener((v, left, top, right, bottom,
+                                              oldLeft, oldTop, oldRight, oldBottom) -> {
+            // 软键盘以 adjustResize 缩短滚动区时，保持输入框和最新消息可见。
+            if (chatInput != null && chatInput.hasFocus()
+                    && (bottom - top) < (oldBottom - oldTop)) {
+                scrollChatToBottomSoon();
+            }
+        });
         inputBar.addView(chatInput, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -3363,6 +3495,21 @@ public class MainActivity extends Activity implements GroupController.Listener {
         root.addView(inputBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return root;
+    }
+
+    private void scrollChatToBottomSoon() {
+        final ScrollView scroll = chatScroll;
+        if (scroll == null) return;
+        scroll.postDelayed(() -> {
+            if (chatScroll != scroll) return;
+            scroll.fullScroll(View.FOCUS_DOWN);
+            scroll.postDelayed(() -> {
+                if (chatScroll == scroll) scroll.fullScroll(View.FOCUS_DOWN);
+            }, 300L);
+            scroll.postDelayed(() -> {
+                if (chatScroll == scroll) scroll.fullScroll(View.FOCUS_DOWN);
+            }, 650L);
+        }, 60L);
     }
 
     private void doSend() {
@@ -3693,8 +3840,17 @@ public class MainActivity extends Activity implements GroupController.Listener {
                     syntheticText = GroupController.IMAGE_PENDING_PREFIX
                             + "图片接收中（" + have + "/" + total + "）";
                 }
+                String syntheticId = m.id;
+                if ("out".equals(m.dir) && parts != null) {
+                    for (GroupController.Message part : parts) {
+                        if (controller.isOutboxPending(part.id)) {
+                            syntheticId = part.id;
+                            break;
+                        }
+                    }
+                }
                 out.add(new GroupController.Message(m.dir, m.from, m.fromId,
-                        syntheticText, m.ts, m.id, m.read));
+                        syntheticText, m.ts, syntheticId, m.read));
             }
         }
         return out;
@@ -3761,6 +3917,18 @@ public class MainActivity extends Activity implements GroupController.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         if (out) bubbleLp.gravity = Gravity.END;
         col.addView(bubble, bubbleLp);
+        if (out && controller.isOutboxPending(m.id)) {
+            TextView pending = new TextView(this);
+            pending.setText("发送中…");
+            pending.setTextSize(10);
+            pending.setTextColor(p.dim);
+            pending.setGravity(Gravity.END);
+            pending.setPadding(dp(4), dp(2), dp(4), 0);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.gravity = Gravity.END;
+            col.addView(pending, plp);
+        }
 
         AvatarView av = new AvatarView(this);
         if (out) {
