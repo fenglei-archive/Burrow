@@ -1,3 +1,7 @@
+## Burrow v11 alpha.22（11.0.0-alpha.22，预发布）
+
+Burrow v11 alpha.22：group_role.json 缺失时从会话注册表恢复活动会话；每个会话持久化 useBridge 并在切换时沿用。多群并发和同步运行时接入仍未完成。
+
 ## Burrow v11 alpha.21（11.0.0-alpha.21，预发布）
 
 Burrow v11 alpha.21：ReplicaSyncPeer、TransportSyncRuntime、SyncListener；Endpoint 优先级/回退拉取，来源游标持久化，本地回环同步服务；SyncRuntimeTest 191 通过。尚未接 UI/TorService 入站，多会话并发未实现。
