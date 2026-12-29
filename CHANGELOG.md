@@ -1,3 +1,7 @@
+## Burrow v11 alpha.8（11.0.0-alpha.8，预发布）
+
+Burrow v11 alpha.8：设置新增“本地会话库（只读）”，展示已迁移到新 SQLite 的多个会话和消息，验证重开 App 后数据仍在。旧 JSON 和旧控制器继续使用；发送、群切换、网络多会话下一阶段接入。
+
 ## Burrow v11 alpha.7（11.0.0-alpha.7，预发布）
 
 Burrow v11 alpha.7：Phase 2 开始。App 启动后台把旧 JSON 迁移到 SQLite v3；联系人/会话/群/成员进入正式表，旧消息/outbox 进 legacy_* 暂存表；设置新增“旧数据迁移”；DB v3 含冲突表、带 author_id 的游标、端点 priority 和 mergeRemoteEvents。旧 JSON 保留，当前 UI 仍走旧控制器。
