@@ -14,33 +14,35 @@
 
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
-| Android | Burrow | **11.1.0** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.1.0/Burrow-v11.1.0.apk) |
+| Android | Burrow | **11.2.0** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.2.0/Burrow-v11.2.0.apk) |
 | Windows 10/11 x64 | burrowin | 0.1.0 | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.1.0/burrowin-v0.1.0-win64.zip) |
 
-- Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。
-- 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 才在主页弹窗提示。
+- Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。11.2.0 起启动时检查稳定版，发现更新后强制弹窗。
+- 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 在主页强制更新。已安装的旧二进制只能显示自身已有的普通更新提示。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
+- v11.2.0 更新介绍：[RELEASE_NOTES_v11.2.0.md](RELEASE_NOTES_v11.2.0.md)
 - v11.1.0 更新介绍：[RELEASE_NOTES_v11.1.0.md](RELEASE_NOTES_v11.1.0.md)
 - 上一个正式版 v11.0.0 更新介绍：[RELEASE_NOTES_v11.0.0.md](RELEASE_NOTES_v11.0.0.md)
 
-## v11.1.0 更新亮点
+## v11.2.0 更新亮点
 
-从上一个正式版 **v11.0.0** 到 **v11.1.0**，Android 客户端补充了日常聊天所需的关键功能并修复了一组稳定性问题：
+从 **v11.1.0** 到 **v11.2.0**，重点修复私聊可靠性、延迟和历史状态：
 
-- **图片消息**：群聊和私聊支持发送图片，自动压缩、分块加密传输、接收合并、缩略图与点击查看大图。
-- **主动握手**：添加联系人自动发送握手申请，不再需要双方互相扫码；聊天菜单支持重新发送。
-- **会话稳定性**：修复切换会话、Tor 启动中关闭节点、`ForegroundServiceDidNotStartInTimeException` 等闪退问题。
-- **并发握手修复**：OPK bundle 增加短时预留，修复 `unknown one-time prekey id` 和“no ack”重试；图片连续发送更稳定。
-- **延迟与通知**：消息按发送时间排序；通知使用原始时间，超过 5 分钟的旧消息只计未读；缩短重试和副本同步周期。
-- **滚动修复**：聊天页上滑查看旧消息时不再被刷新拉回最底部。
-- **I2P 稳定性**：SAM 会话 ID 随机化并加入启动重试。
+- **私聊长连接**：建立后复用同一 Double Ratchet 会话，连续文本和图片分块不再每条重新握手。
+- **重复消息修复**：去掉重复投递线程，outbox 使用稳定 ID，接收端按 ID 与内容兜底去重。
+- **并行 outbox**：每个联系人独立 worker，一个离线联系人不阻塞其他会话。
+- **已读持久化**：已读状态写回 SQLCipher 的 live/legacy 消息表，重启后不再全部变未读。
+- **发送状态**：未收到 ack 的私聊显示“发送中…”，收到后消失；重启后仍保留。
+- **单向私聊**：群成员 I2P 地址随加入包、welcome、名册和资料同步。
+- **I2P 重启**：设置中可单独重启 I2P 路由和 SAM 会话，不影响 Tor。
+- **强制更新**：启动时检查稳定版，发现更新后显示不可关闭的强制更新弹窗；安装 11.2.0 后未来正式版沿用此规则。
 
-完整说明、安全边界和升级注意事项见 [RELEASE_NOTES_v11.1.0.md](RELEASE_NOTES_v11.1.0.md)。
+完整说明、安全边界和升级注意事项见 [RELEASE_NOTES_v11.2.0.md](RELEASE_NOTES_v11.2.0.md)。
 
 ## 特性
 
-### Android：Burrow 11.1.0
+### Android：Burrow 11.2.0
 
 - **无账号、无中心服务器**：身份密钥在本机生成，不需要手机号或邮箱。
 - **端到端加密**：X3DH + Double Ratchet、ChaCha20-Poly1305、消息头认证与定长填充。
@@ -48,6 +50,8 @@
 - **Tor / I2P 双通道**：群聊、私聊连接可并行尝试 Tor 和 I2P，先连通的通道生效；连接断开后重连会再次尝试两条路径。
 - **群聊**：群主设备作为中转节点，成员凭 onion + 指纹邀请加入；群聊和私聊均支持 I2P 地址。
 - **图片消息**：图片压缩后分块加密传输，接收端合并展示；群聊和私聊都可用。
+- **私聊可靠性**：长连接复用、按联系人并行 outbox、发送中状态和重复消息去重。
+- **强制更新**：11.2.0 起启动检查稳定版并强制安装。
 - **联系人握手**：添加联系人后可自动发送握手申请，接收端无需提前扫描发起方二维码。
 - **独立私聊**：每个人拥有私聊收件箱，直连对方 onion 或 I2P 地址，不经群主。
 - **个人私聊节点**：不建群也能添加联系人、一对一聊天。
