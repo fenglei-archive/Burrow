@@ -1,3 +1,7 @@
+## Burrow v11 alpha.28（11.0.0-alpha.28，预发布）
+
+Burrow v11 alpha.28：成员 welcome 后从群主 onion:9002 拉事件，验签、群密钥解密、按消息 ID 去重后投影到群聊和 live_messages；当前只拉群主，端点无鉴权，历史未回填。
+
 ## Burrow v11 alpha.27（11.0.0-alpha.27，预发布）
 
 Burrow v11 alpha.27：每个会话本地启动 SyncListener，并通过 Tor 隐藏服务 9002 暴露；服务主机事件拉取，尚无客户端拉取/解密、鉴权和 9002 端口文档；旧群聊仍为主。
