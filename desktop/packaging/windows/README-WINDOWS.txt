@@ -1,19 +1,20 @@
-burrowin 0.1.0 — Windows 10/11 x64 自包含发行包
+burrowin 0.2.0 — Windows 10/11 x64 自包含发行包
 ==================================================
 
 一、这是什么
 ------------
 burrowin 是 Burrow 的独立桌面客户端（小写产品名 burrowin），使用 Java 17 + Swing + FlatLaf。
-它与 Burrow Android 10.0.14 使用同一套线协议，可以与 Android 群主/成员互相加入群聊、直接私聊。
+它与 Burrow Android 11.2.0 使用同一套线协议，可以与 Android 群主/成员互相加入群聊、直接私聊。
 
 核心特性
   • 无账号、无手机号：首次启动自动生成身份（Ed25519 + X25519）。
-  • 私聊：每个节点通过 Tor 发布 9001 私聊收件箱；对方用 onion + 指纹添加你后即可端到端加密聊天。
+  • 私聊：每个节点通过 Tor 发布 9001 收件箱，并通过 I2P SAM 提供备用收件箱；对方用 onion 或 I2P + 指纹添加你即可端到端加密聊天。
   • 群聊：加入 Android 群主（onion:9000）或自己当群主；成员列表、群聊收发、离线重连后补发历史。
   • 点群成员即可直接发私聊（走对方 9001 收件箱）。
   • 消息和联系人保存在本机，离线 outbox 自动重试；重复投递按消息 id 去重。
   • 深色/浅色主题、系统托盘、关闭窗口退托盘但节点保持在线。
-  • 自带 Windows JRE 与 Tor，无需另外安装 Java 或 Tor。
+  • 私聊长连接复用、按联系人并行 outbox、发送中状态；图片支持压缩分块发送。
+  • 自带 Windows JRE、Tor 与 i2pd，无需另外安装 Java、Tor 或 I2P。
 
 二、压缩包里有什么
 ------------------
@@ -25,6 +26,8 @@ burrowin 是 Burrow 的独立桌面客户端（小写产品名 burrowin），使
   jre\                         Eclipse Temurin JRE 17.0.21.1+2（Windows x64）
   tor\                         Tor Expert Bundle 16.0.4（Windows x64）
     tor.exe、geoip、geoip6、pluggable_transports\lyrebird.exe 等
+  i2p\                         i2pd 3.0.0（Windows x64）与证书
+    i2pd.exe、certificates\ 等
   README-WINDOWS.txt           本文件
   RELEASE-NOTES.md             发布说明
   PRIVACY-POLICY.md            隐私说明（供测试者/商店准备参考）
@@ -35,7 +38,7 @@ burrowin 是 Burrow 的独立桌面客户端（小写产品名 burrowin），使
 
 三、快速开始
 ------------
-1. 将整个 zip 解压到一个普通文件夹（例如 D:\Apps\burrowin-v0.1.0-win64）。
+1. 将整个 zip 解压到一个普通文件夹（例如 D:\Apps\burrowin-v0.2.0-win64）。
    不要在 zip 预览窗口里直接运行，也不要只复制 burrowin.jar 一个文件。
 2. 双击 burrowin.bat。程序启动后会在任务栏出现 burrowin 窗口。
    也可以双击 run.bat，效果相同。
@@ -44,6 +47,7 @@ burrowin 是 Burrow 的独立桌面客户端（小写产品名 burrowin），使
    首次建立 Tor 电路通常需要几十秒到几分钟，网络受限时可能更久。
 4. 主界面空闲页会显示你的“私聊名片”：
    - onion 地址（56 位 + .onion）
+   - I2P B32 地址
    - 身份指纹（xxxx-xxxx-xxxx-xxxx）
    点击“复制我的名片”，把这段文本发给 Android 或桌面端朋友，对方即可添加你。
 5. 添加联系人：点击左下角“＋ 联系人”，粘贴对方名片（打开窗口时会自动尝试识别剪贴板），
@@ -78,7 +82,7 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
   本包自带 lyrebird.exe（obfs4 传输插件），配置示例（把路径替换为你的解压路径）：
 
       UseBridges 1
-      ClientTransportPlugin obfs4 exec D:\Apps\burrowin-v0.1.0-win64\tor\pluggable_transports\lyrebird.exe
+      ClientTransportPlugin obfs4 exec D:\Apps\burrowin-v0.2.0-win64\tor\pluggable_transports\lyrebird.exe
       Bridge obfs4 192.0.2.10:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=REPLACE_WITH_BRIDGE_CERT iat-mode=0
 
   桥接地址（Bridge 行）需要从 https://bridges.torproject.org/ 或 Tor 官方渠道获取；
@@ -99,7 +103,7 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
   tor\tor.log, tor\tor-stdout.log   Tor 日志
 
 • burrowin 没有账号系统、没有运营方服务器、没有遥测/统计/崩溃上报；消息只在本机和聊天对端之间加密传输。
-• 所有流量经 Tor 连接对端的 9001/9000 洋葱服务；对方看不到你的真实 IP。
+• 通信优先走 Tor；I2P 可用时并行作为备用通道（私聊和群聊共用 I2P 目的地址）。
 • identity.json 和 tor\hs 目录包含私钥且未用口令加密。备份或迁移电脑时请把整个 %APPDATA%\burrowin
   当作敏感数据保管；删除该目录即可清除本机身份、联系人、历史与配置（不可恢复）。
 • 剪贴板：只在打开“添加联系人/加入群组”窗口或点击“从剪贴板识别”时读取，用于自动填充邀请；
@@ -107,43 +111,43 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
 • “检查更新”只是用系统默认浏览器打开更新页面，不自动下载或安装。浏览器访问更新站点时，
   该站点会收到正常的浏览器请求信息；burrowin 本身不上传数据。
 
-七、已知限制（0.1.0）
+七、已知限制（0.2.0）
 --------------------
-• 本构建在 Linux 环境交叉编译和打包，使用无头协议测试验证了加解密、SOCKS5 连接、私聊/群聊流程；
-  未在真实 Windows 10/11 机器上运行过 GUI、Tor 和系统托盘。请测试者重点验证启动、Tor 引导、
+• 本构建在 Linux 环境交叉编译和打包，使用无头协议测试验证了加解密、SOCKS5、私聊/群聊流程和假 SAM 的 I2P 流程；
+  未在真实 Windows 10/11 机器上运行过 GUI、Tor、i2pd 和系统托盘。请测试者重点验证启动、Tor/I2P 引导、
   中文显示、托盘、关闭/恢复、杀毒/防火墙提示和真实 Android 互通。
 • 目前未签名、未做 MSIX，也不是 Microsoft Store 已上架版本；SmartScreen 可能提示。
 • 群聊仅维护一个当前群组；加入/创建新群组会替换当前群组（私聊和联系人保留）。
 • 群成员离线期间错过的群消息不会逐条排队：重新连接后会收到群主保存的历史；完全断开时不能发送群消息。
 • 私聊 outbox 只在本程序运行期间重试；双方都不在线时不会经过第三方离线服务器暂存。
-• 尚无图片/文件/语音、消息撤回、已读回执、多设备同步、联系人验证二维码、自动更新安装器。
+• 尚无文件/语音、消息撤回、已读回执、多设备同步、联系人验证二维码、自动更新安装器；图片已支持。
 • 身份密钥文件没有口令加密；单实例运行；Windows 没有系统托盘时会直接退出。
 • 加密协议为原型实现，尚未经过独立安全审计，请勿用于高风险场景。
 
 八、排障
 --------
 • 窗口没出现或想查看错误：在解压目录打开命令提示符，运行 burrowin-debug.bat；启动失败时窗口会保留错误码。
-  也可以运行 `burrowin.bat --version` 检查 Java/包是否完整（应输出 burrowin 0.1.0）。
+  也可以运行 `burrowin.bat --version` 检查 Java/包是否完整（应输出 burrowin 0.2.0）。
 • 一直“正在启动 Tor…”：检查 %APPDATA%\burrowin\tor\tor-stdout.log 是否有 “Bootstrapped 100%”。
   若网络封锁，按第五节配置桥接；确认防火墙允许 tor.exe 访问网络。
 • 提示“地址被占用”：上一次 burrowin 可能仍在运行（检查任务管理器/托盘），或者端口被其他程序占用，
   重启电脑后再试；不要同时手动启动多个 Tor 使用同一隐藏服务目录。
-• 消息一直“发送中”：确认对方 burrowin 或 Android 在线并已启动节点，对方 onion 地址正确，
-  且你的 Tor 状态为“私聊节点在线 · Tor 已连接”。待对方上线后 outbox 会自动重试。
+• 消息一直“发送中”：确认对方 burrowin 或 Android 在线并已启动节点，对方 onion/I2P 地址正确，
+  且节点状态栏显示 Tor 或 I2P 已连接。待对方上线后 outbox 会自动重试。
 • 群聊加入失败：核对群主 onion/fpr；Android 群主必须正在运行群组节点并保持在线。
 • 启动器闪退：确认没有在 zip 内部直接双击；确认 jre、libs、tor 文件夹完整；可运行 burrowin-debug.bat 查看错误。
 
 九、校验
 --------
-zip 同级目录会发布 SHA256SUMS-0.1.0.txt。PowerShell 校验示例：
+zip 同级目录会发布 SHA256SUMS-0.2.0.txt。PowerShell 校验示例：
 
-    Get-FileHash .\burrowin-v0.1.0-win64.zip -Algorithm SHA256
+    Get-FileHash .\burrowin-v0.2.0-win64.zip -Algorithm SHA256
 
-输出应与 SHA256SUMS-0.1.0.txt 中对应行一致。该文件与 zip 同级发布，列出 zip、jar、libs 的校验值。
+输出应与 SHA256SUMS-0.2.0.txt 中对应行一致。该文件与 zip 同级发布，列出 zip、jar、libs 的校验值。
 
 十、版本与第三方
 ----------------
-burrowin 0.1.0
+burrowin 0.2.0
 JRE：Eclipse Temurin 17.0.21.1+2（GPLv2 + Classpath Exception）
 Tor：Tor Expert Bundle 16.0.4 for Windows x86_64（tor.exe 及随附组件；许可见 tor\docs）
 FlatLaf 3.5.4（Apache-2.0）
