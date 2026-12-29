@@ -1,3 +1,7 @@
+## Burrow v11 alpha.7（11.0.0-alpha.7，预发布）
+
+Burrow v11 alpha.7：Phase 2 开始。App 启动后台把旧 JSON 迁移到 SQLite v3；联系人/会话/群/成员进入正式表，旧消息/outbox 进 legacy_* 暂存表；设置新增“旧数据迁移”；DB v3 含冲突表、带 author_id 的游标、端点 priority 和 mergeRemoteEvents。旧 JSON 保留，当前 UI 仍走旧控制器。
+
 ## Burrow v11 alpha.6（11.0.0-alpha.6，预发布）
 
 Burrow v11 alpha.6：内置 i2pd 改用专用内部 SAM 端口 127.0.0.1:17656，不再误连外部 i2pd 的 7656；SAM 各操作单独报告超时，控制读超时从 20 秒提高到 60 秒，避免首次会话创建误报 Read timed out。
