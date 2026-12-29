@@ -1,5 +1,15 @@
 # Burrow 更新日志
 
+## burrowin 0.2.3（Windows 桌面版，2026-12-30）
+
+Tor 与 I2P 改为平级通道：
+
+- 私聊和群组连接同时尝试 Tor / I2P，谁先完成连接就用谁
+- 一条通道失败时，另一条作为对方的回退
+- Windows 不再固定先尝试 Tor
+- 与 Android 11.2.1-rc.2 的“任一通道就绪即可”语义保持一致
+- 完整说明见 [RELEASE_NOTES_v0.2.3.md](RELEASE_NOTES_v0.2.3.md)
+
 ## burrowin 0.2.2（Windows 桌面版，2026-12-29）
 
 从 **burrowin 0.2.1** 到 **0.2.2**，补上可直接双击的 EXE 和安装程序：
