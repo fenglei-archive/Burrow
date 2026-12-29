@@ -1,3 +1,7 @@
+## Burrow v11 alpha.19（11.0.0-alpha.19，预发布）
+
+Burrow v11 alpha.19：会话注册表可点击切换已保存 host/join/solo 会话；先停当前节点再启目标，同一时间仍单活动会话。多会话并发尚未实现。
+
 ## Burrow v11 alpha.18（11.0.0-alpha.18，预发布）
 
 Burrow v11 alpha.18：新增复制同步拉取线协议 SyncWire v1、ReplicaSyncServer/Client、ReplicaEventStore 与内存适配器；SyncWireTest 212、SyncCoreTest 230 通过。尚未接入 UI/数据库与认证，多会话仍未实现。
