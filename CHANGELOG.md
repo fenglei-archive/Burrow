@@ -1,3 +1,7 @@
+## Burrow v11 alpha.18（11.0.0-alpha.18，预发布）
+
+Burrow v11 alpha.18：新增复制同步拉取线协议 SyncWire v1、ReplicaSyncServer/Client、ReplicaEventStore 与内存适配器；SyncWireTest 212、SyncCoreTest 230 通过。尚未接入 UI/数据库与认证，多会话仍未实现。
+
 ## Burrow v11 alpha.17（11.0.0-alpha.17，预发布）
 
 Burrow v11 alpha.17：Tor/I2P 出站网络路径接入 Transport 适配器；群主连接用 TorSocksTransport，私聊收件箱按 I2pSamTransport→TorSocksTransport 回退。多会话切换仍在后续。
