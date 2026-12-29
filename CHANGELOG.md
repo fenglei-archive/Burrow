@@ -1,3 +1,7 @@
+## Burrow v11 alpha.25（11.0.0-alpha.25，预发布）
+
+Burrow v11 alpha.25：群密钥通过加密 welcome 分发并持久化；新增 GroupMessageCrypto/HostEventChain（测试 472）。事件生成与同步尚未接入；群密钥当前为应用私有明文文件。
+
 ## Burrow v11 alpha.24（11.0.0-alpha.24，预发布）
 
 Burrow v11 alpha.24：SQLite 升级前尽量备份 DB/WAL/SHM；会话切换时旧 worker 未退出会保留引用，避免线程重叠。多群并发和真实副本同步仍未接入。
