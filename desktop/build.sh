@@ -50,6 +50,15 @@ cp packaging/windows/README-WINDOWS.txt packaging/windows/RELEASE-NOTES.md \
    packaging/windows/burrowin.bat packaging/windows/run.bat packaging/windows/burrowin-debug.bat \
    README.md MSIX-STORE-CHECKLIST.md VERSION "$STAGE/"
 
+if command -v makensis >/dev/null 2>&1; then
+  echo "      building native burrowin.exe launcher"
+  mkdir -p build/launcher
+  makensis packaging/windows/launcher.nsi
+  cp build/launcher/burrowin.exe "$STAGE/burrowin.exe"
+else
+  echo "      WARNING: NSIS not found; package has burrowin.bat but no burrowin.exe" >&2
+fi
+
 HAS_RUNTIME=0
 if [ "$BUNDLE_RUNTIME" = "1" ] && [ -f windows-runtime/jre/bin/javaw.exe ] \
    && [ -f windows-runtime/tor-bundle/tor/tor.exe ]; then
@@ -98,10 +107,18 @@ mkdir -p dist/libs
 cp "build/$JAR" "dist/$JAR"
 for lib in "${LIBS[@]}"; do cp "libs/$lib" "dist/libs/$lib"; done
 
+if command -v makensis >/dev/null 2>&1 && [ -f "$STAGE/burrowin.exe" ]; then
+  echo "      building NSIS setup.exe"
+  makensis -DVERSION="$VERSION" -DSTAGE="$PWD/$STAGE" packaging/windows/installer.nsi
+else
+  echo "      WARNING: NSIS not found; setup.exe was not built" >&2
+fi
+
 echo "[5/5] SHA-256"
 (
   cd dist
   sha256sum "$PKG.zip" "$JAR" "libs/${LIBS[0]}" "libs/${LIBS[1]}" "libs/${LIBS[2]}"
+  [ -f "burrowin-v${VERSION}-win64-setup.exe" ] && sha256sum "burrowin-v${VERSION}-win64-setup.exe"
 ) > "dist/SHA256SUMS-${VERSION}.txt"
 
 echo
