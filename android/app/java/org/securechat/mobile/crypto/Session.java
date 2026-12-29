@@ -85,7 +85,7 @@ public class Session {
         Integer opkId = initMsg.isNull("opk_id") ? null : initMsg.getInt("opk_id");
         byte[] opkPriv = null;
         if (opkId != null) {
-            opkPriv = store.opks.get(opkId);
+            opkPriv = store.opkForAccept(opkId);
             if (opkPriv == null) throw new ProtocolException("unknown one-time prekey id");
         }
         byte[] dh1 = Primitives.x25519Dh(store.spkPriv, ikA[0]);
@@ -101,7 +101,7 @@ public class Session {
         } catch (Exception e) {
             throw new ProtocolException("cannot decrypt first message", e);
         }
-        if (opkId != null) store.opks.remove(opkId);
+        if (opkId != null) store.consumeOpk(opkId);
         AcceptResult result = new AcceptResult();
         result.session = new Session(
                 ratchet, Primitives.safetyNumber(ikA[1], store.identity.edPub)

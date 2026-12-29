@@ -68,15 +68,18 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 自研群聊控制器：群主手机作为常驻节点，成员凭邀请（洋葱地址+指纹）加入。
@@ -84,6 +87,51 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class GroupController {
     public interface Listener { void onChanged(); }
+
+    /**
+     * 图片消息沿用文本消息通道传输，但先压缩成 JPEG 再切成多个安全分块。
+     * 这样旧群事件和私聊 outbox 的单条文本长度限制保持不变。
+     */
+    public static final String IMAGE_PREFIX = "[[burrow-img:v1]]";
+    public static final String IMAGE_PENDING_PREFIX = "[[burrow-img-pending:v1]]";
+    public static final String IMAGE_CHUNK_PREFIX = "[[burrow-img-chunk:v1:";
+    public static final String HANDSHAKE_PREFIX = "[[burrow-handshake:v1]]";
+    public static final int IMAGE_CHUNK_SIZE = 45000;
+
+    /** 返回 {图片id, 分块序号, 总分块数, base64数据}；不是图片分块时返回 null。 */
+    public static String[] parseImageChunk(String text) {
+        if (text == null) return null;
+        int at = text.indexOf(IMAGE_CHUNK_PREFIX);
+        if (at < 0) return null;
+        int end = text.indexOf("]]", at);
+        if (end < 0 || end + 2 >= text.length()) return null;
+        String[] h = text.substring(at + IMAGE_CHUNK_PREFIX.length(), end).split(":");
+        if (h.length != 3) return null;
+        String id = h[0];
+        if (!id.matches("[A-Za-z0-9_-]{8,64}")) return null;
+        try {
+            int part = Integer.parseInt(h[1]);
+            int total = Integer.parseInt(h[2]);
+            if (total < 1 || total > 32 || part < 1 || part > total) return null;
+            String data = text.substring(end + 2);
+            if (data.isEmpty()) return null;
+            return new String[]{id, h[1], h[2], data};
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 给会话列表、通知等非聊天页面使用的图片占位文本。 */
+    public static String displayText(String text) {
+        if (text == null) return "";
+        int at = -1;
+        for (String p : new String[]{IMAGE_CHUNK_PREFIX, IMAGE_PREFIX,
+                IMAGE_PENDING_PREFIX, HANDSHAKE_PREFIX}) {
+            int i = text.indexOf(p);
+            if (i >= 0 && (at < 0 || i < at)) at = i;
+        }
+        return at < 0 ? text : (text.substring(0, at) + "[图片]");
+    }
 
     public static class Message {
         public final String dir;
@@ -311,6 +359,7 @@ public class GroupController {
     private ServerSocket inboxSock;
     private Thread worker;
     private volatile boolean stopRequested;
+    private final AtomicLong runEpoch = new AtomicLong(0);
 
     private TorService torService;
     private boolean torRegistered;
@@ -371,10 +420,29 @@ public class GroupController {
     public String getRoster() { synchronized (lock) { return roster; } }
     public List<Message> getMessages() {
         synchronized (lock) {
-            if (activeChat.isEmpty()) return new ArrayList<>(messages);
+            if (activeChat.isEmpty()) return sortedByTimeLocked(messages);
             List<Message> list = dmMessages.get(activeChat);
-            return list == null ? new ArrayList<>() : new ArrayList<>(list);
+            return list == null ? new ArrayList<>() : sortedByTimeLocked(list);
         }
+    }
+
+    /**
+     * 聊天界面按发送方时间戳展示，避免离线补到的旧消息被追加到列表末尾，
+     * 看起来像刚发出的最新消息。List.sort 是稳定排序，同一毫秒内保留到达顺序。
+     */
+    private List<Message> sortedByTimeLocked(List<Message> source) {
+        List<Message> out = new ArrayList<>(source);
+        out.sort((a, b) -> Long.compare(a.ts, b.ts));
+        return out;
+    }
+
+    private Message latestMessageLocked(List<Message> source) {
+        if (source == null || source.isEmpty()) return null;
+        Message latest = source.get(0);
+        for (Message m : source) {
+            if (m.ts > latest.ts) latest = m;
+        }
+        return latest;
     }
 
     public String getActiveChatId() { synchronized (lock) { return activeChat; } }
@@ -451,6 +519,14 @@ public class GroupController {
         if (d != null && !d.isEmpty()) return d;
         d = extraContactI2p.get(id);
         return (d == null || d.isEmpty()) ? null : d;
+    }
+
+    /** 只要 Tor 或 I2P 有一项可用，就可以发起私聊。 */
+    private boolean hasDmAddressLocked(String id) {
+        String onion = personOnionLocked(id);
+        String i2p = personI2pLocked(id);
+        return (onion != null && !onion.isEmpty())
+                || (i2p != null && !i2p.isEmpty());
     }
 
     public String getMyId() { synchronized (lock) { return myId == null ? "" : myId; } }
@@ -599,16 +675,23 @@ public class GroupController {
     private int unreadCountLocked(List<Message> list) {
         if (list == null) return 0;
         int n = 0;
+        Set<String> imageIds = new HashSet<>();
         for (Message m : list) {
-            if ("in".equals(m.dir) && !m.read) n++;
+            if (!"in".equals(m.dir) || m.read) continue;
+            String[] image = parseImageChunk(m.text);
+            if (image != null) {
+                if (imageIds.add(image[0])) n++;
+            } else {
+                n++;
+            }
         }
         return n;
     }
 
     private String previewOfLocked(Message last, boolean group) {
         if (last == null) return "";
-        if ("sys".equals(last.dir)) return last.text == null ? "" : last.text;
-        String t = last.text == null ? "" : last.text;
+        if ("sys".equals(last.dir)) return displayText(last.text);
+        String t = displayText(last.text);
         if (group && "in".equals(last.dir) && last.from != null && !last.from.isEmpty()) {
             return last.from + ": " + t;
         }
@@ -621,7 +704,7 @@ public class GroupController {
             List<Conversation> out = new ArrayList<>();
             if (("host".equals(mode) || "join".equals(mode)) && !"idle".equals(status)
                     && inviteFpr != null && !inviteFpr.isEmpty()) {
-                Message last = messages.isEmpty() ? null : messages.get(messages.size() - 1);
+                Message last = latestMessageLocked(messages);
                 out.add(new Conversation("group:" + (inviteFpr == null ? "" : inviteFpr), "",
                         true, groupTitleLocked(), previewOfLocked(last, true),
                         last == null ? 0 : last.ts, unreadCountLocked(messages),
@@ -633,7 +716,7 @@ public class GroupController {
                 String peer = e.getKey();
                 String nm = personNameLocked(peer);
                 if (nm == null || nm.isEmpty()) nm = "联系人";
-                Message last = list.get(list.size() - 1);
+                Message last = latestMessageLocked(list);
                 out.add(new Conversation(peer, peer, false, nm,
                         previewOfLocked(last, false), last.ts, unreadCountLocked(list),
                         last.from == null ? "" : last.from));
@@ -706,10 +789,21 @@ public class GroupController {
 
     /** 收到消息时调用：当前正在看该会话则不弹；免打扰在 Notifier 内判断。 */
     private void notifyIncoming(String chatKey, String title, String text) {
+        notifyIncoming(chatKey, title, text, System.currentTimeMillis());
+    }
+
+    private void notifyIncoming(String chatKey, String title, String text, long ts) {
         try {
             if (chatKey == null || chatKey.isEmpty()) return;
             if (uiActive && chatKey.equals(uiViewingKey)) return;
-            Notifier.show(app, chatKey, title, text);
+            String[] imageChunk = parseImageChunk(text);
+            if (imageChunk != null && !"1".equals(imageChunk[1])) return;
+            text = displayText(text);
+            long now = System.currentTimeMillis();
+            // 离线很久后才补到的消息只计入未读，不再伪装成刚发生的新消息弹通知。
+            if (ts <= 0) ts = now;
+            if (now - ts > 5L * 60L * 1000L) return;
+            Notifier.show(app, chatKey, title, text, ts);
         } catch (Throwable ignored) {}
     }
 
@@ -773,15 +867,42 @@ public class GroupController {
                 groupI2p = cfg.optString("groupI2p", "");
             } catch (Exception ignored) {}
             reset();
-            if ("join".equals(kind)) {
-                return startJoin(rec.hostOnion, rec.hostFpr, name, bridge, groupI2p);
-            }
-            if ("host".equals(kind)) return startHost(name, bridge);
-            return startSolo(name, bridge);
+            final String targetOnion = rec.hostOnion;
+            final String targetFpr = rec.hostFpr;
+            final String targetName = name;
+            final boolean targetBridge = bridge;
+            final String targetI2p = groupI2p;
+            postStartWhenTorStopped(() -> {
+                if ("join".equals(kind)) {
+                    startJoin(targetOnion, targetFpr, targetName, targetBridge, targetI2p);
+                } else if ("host".equals(kind)) {
+                    startHost(targetName, targetBridge);
+                } else {
+                    startSolo(targetName, targetBridge);
+                }
+            }, 20);
+            return null;
         } catch (Throwable e) {
             Diag.log(app, "switch session: " + e);
             return "切换会话失败";
         }
+    }
+
+    /**
+     * TorService 的 stopService/onDestroy 是异步的。切换会话时先让旧服务真正退出，
+     * 再启动新会话，避免旧实例被 startForegroundService 复用而触发 5 秒超时。
+     */
+    private void postStartWhenTorStopped(final Runnable start, final int retries) {
+        main.postDelayed(() -> {
+            if (!"idle".equals(getStatus())) return;
+            boolean busy = !TorService.STATUS_OFF.equals(TorService.getCurrentStatus())
+                    || isSessionAlive();
+            if (busy && retries > 0) {
+                postStartWhenTorStopped(start, retries - 1);
+            } else {
+                start.run();
+            }
+        }, 300L);
     }
 
     public String startHost(String name, boolean useBridge) {
@@ -852,7 +973,8 @@ public class GroupController {
                 postChanged();
                 return null;
             }
-            Thread t = new Thread(() -> runHost(ss, myName), "sc-host");
+            final long epoch = runEpoch.incrementAndGet();
+            Thread t = new Thread(() -> runHost(ss, myName, epoch), "sc-host");
             synchronized (lock) { worker = t; }
             t.start();
             postChanged();
@@ -942,7 +1064,8 @@ public class GroupController {
             final String target = onion;
             final String fpr = expectFpr == null ? "" : expectFpr;
             final String i2pTarget = inviteI2p;
-            Thread t = new Thread(() -> runJoin(target, fpr, myName, i2pTarget), "sc-join");
+            final long epoch = runEpoch.incrementAndGet();
+            Thread t = new Thread(() -> runJoin(target, fpr, myName, i2pTarget, epoch), "sc-join");
             synchronized (lock) { worker = t; }
             t.start();
             postChanged();
@@ -1017,7 +1140,8 @@ public class GroupController {
                 postChanged();
                 return null;
             }
-            Thread t = new Thread(() -> runSolo(myName), "sc-solo");
+            final long epoch = runEpoch.incrementAndGet();
+            Thread t = new Thread(() -> runSolo(myName, epoch), "sc-solo");
             synchronized (lock) { worker = t; }
             t.start();
             postChanged();
@@ -1031,7 +1155,7 @@ public class GroupController {
         }
     }
 
-    private void runSolo(String name) {
+    private void runSolo(String name, long epoch) {
         try {
             Identity identity = ProfileStore.loadOrCreateIdentity(profileDir);
             PreKeyStore store = ProfileStore.loadOrCreatePreKeys(profileDir, identity);
@@ -1071,7 +1195,7 @@ public class GroupController {
             inboxSock = null;
             closeQuietly(ib);
             main.post(() -> {
-                teardownTor();
+                if (runEpoch.get() == epoch) teardownTor();
                 postChanged();
             });
         }
@@ -1242,6 +1366,8 @@ public class GroupController {
     }
 
     private void stopAll() {
+        // 让旧 worker 的延迟清理失效，避免它把刚启动的新会话 Tor 服务拆掉。
+        runEpoch.incrementAndGet();
         synchronized (lock) { stopRequested = true; }
         Peer cp;
         ServerSocket ss;
@@ -1290,7 +1416,7 @@ public class GroupController {
 
     // ---- 群主 ----
 
-    private void runHost(ServerSocket ss, String hostName) {
+    private void runHost(ServerSocket ss, String hostName, long epoch) {
         try {
             Identity identity = ProfileStore.loadOrCreateIdentity(profileDir);
             PreKeyStore store = ProfileStore.loadOrCreatePreKeys(profileDir, identity);
@@ -1351,7 +1477,7 @@ public class GroupController {
             closePeers();
             closeQuietly(ss);
             main.post(() -> {
-                teardownTor();
+                if (runEpoch.get() == epoch) teardownTor();
                 postChanged();
             });
         }
@@ -1528,7 +1654,7 @@ public class GroupController {
         }
         saveHostState();
         broadcast(out.toString(), p);
-        notifyIncoming(nKey, nTitle, (p.name == null ? "成员" : p.name) + ": " + text);
+        notifyIncoming(nKey, nTitle, (p.name == null ? "成员" : p.name) + ": " + text, ts);
         postChanged();
     }
 
@@ -1551,7 +1677,7 @@ public class GroupController {
             }
         }
         saveHostState();
-        if (nTitle != null) notifyIncoming(p.id, nTitle, text);
+        if (nTitle != null) notifyIncoming(p.id, nTitle, text, ts);
         if (!target.equals(myId)) {
             JSONObject out = new JSONObject();
             try {
@@ -1647,7 +1773,8 @@ public class GroupController {
 
     // ---- 成员（客户端） ----
 
-    private void runJoin(String onion, String expectFpr, String name, String groupI2p) {
+    private void runJoin(String onion, String expectFpr, String name, String groupI2p,
+                         long epoch) {
         try {
             Identity identity = ProfileStore.loadOrCreateIdentity(profileDir);
             PreKeyStore store = ProfileStore.loadOrCreatePreKeys(profileDir, identity);
@@ -1733,7 +1860,7 @@ public class GroupController {
                 }
                 postChanged();
                 try {
-                    Thread.sleep(3000);
+                    Thread.sleep(2000);
                 } catch (InterruptedException ie) {
                     break;
                 }
@@ -1749,7 +1876,7 @@ public class GroupController {
             }
             if (cp != null) cp.close();
             main.post(() -> {
-                teardownTor();
+                if (runEpoch.get() == epoch) teardownTor();
                 postChanged();
             });
         }
@@ -1800,7 +1927,7 @@ public class GroupController {
                     && "join".equals(mode)) {
                 startReplicaPullAfterWelcome();
                 try {
-                    Thread.sleep(30000);
+                    Thread.sleep(10000);
                 } catch (InterruptedException e) {
                     break;
                 }
@@ -1822,7 +1949,7 @@ public class GroupController {
                     Diag.log(app, "background replica sync: " + safeMessage(e));
                 }
                 try {
-                    Thread.sleep(60000);
+                    Thread.sleep(30000);
                 } catch (InterruptedException e) {
                     break;
                 }
@@ -1957,7 +2084,7 @@ public class GroupController {
                                 && gm.ts > now - 5L * 60L * 1000L) {
                             Notifier.show(app, groupId,
                                     title == null || title.isEmpty() ? "加密群聊" : title,
-                                    gm.text);
+                                    gm.text, gm.ts);
                         }
                     } catch (Throwable ignored) {}
                 }
@@ -2137,7 +2264,7 @@ public class GroupController {
                 last = e;
                 if (maxMillis > 0 && System.currentTimeMillis() > deadline) break;
                 try {
-                    Thread.sleep(3000);
+                    Thread.sleep(2000);
                 } catch (InterruptedException ie) {
                     break;
                 }
@@ -2355,18 +2482,18 @@ public class GroupController {
             if (text.isEmpty()) return;
             String nKey = null;
             String nTitle = null;
+            final long msgTs = js.optLong("ts", System.currentTimeMillis());
             synchronized (lock) {
                 boolean mine = fromId.equals(myId);
-                long ts = js.optLong("ts", System.currentTimeMillis());
                 String id = js.optString("id", null);
                 addGroupMessageLocked(new Message(mine ? "out" : "in", from, fromId, text,
-                        ts, id, mine));
+                        msgTs, id, mine));
                 if (!mine) {
                     nKey = "group:" + (inviteFpr == null ? "" : inviteFpr);
                     nTitle = groupTitleLocked();
                 }
             }
-            if (nKey != null) notifyIncoming(nKey, nTitle, from + ": " + text);
+            if (nKey != null) notifyIncoming(nKey, nTitle, from + ": " + text, msgTs);
             postChanged();
         } else if ("dm".equals(kind)) {
             String from = js.optString("from", "");
@@ -2386,16 +2513,16 @@ public class GroupController {
                 return;
             }
             String nTitle = null;
+            final long msgTs = js.optLong("ts", System.currentTimeMillis());
             synchronized (lock) {
-                long ts = js.optLong("ts", System.currentTimeMillis());
                 String id = js.optString("id", null);
-                addDmMessageLocked(peer, dir, fromId, from, text, ts, id, "out".equals(dir));
+                addDmMessageLocked(peer, dir, fromId, from, text, msgTs, id, "out".equals(dir));
                 if ("in".equals(dir)) {
                     String nm = personNameLocked(peer);
                     nTitle = (nm == null || nm.isEmpty()) ? from : nm;
                 }
             }
-            if (nTitle != null) notifyIncoming(peer, nTitle, text);
+            if (nTitle != null) notifyIncoming(peer, nTitle, text, msgTs);
             postChanged();
         } else if ("system".equals(kind)) {
             String text = js.optString("text", "");
@@ -2428,11 +2555,8 @@ public class GroupController {
                 if (!active.isEmpty() && (!isKnownPersonLocked(active) || active.equals(myId))) {
                     return "成员不存在";
                 }
-                if (!active.isEmpty()) {
-                    String on = personOnionLocked(active);
-                    if (on == null || on.isEmpty()) {
-                        return "对方未公开私聊地址（双方都需运行新版）";
-                    }
+                if (!active.isEmpty() && !hasDmAddressLocked(active)) {
+                    return "对方没有可用的私聊地址";
                 }
                 hostName = myName;
                 hostId = myId;
@@ -2482,8 +2606,7 @@ public class GroupController {
             long ts = System.currentTimeMillis();
             synchronized (lock) {
                 if (!isKnownPersonLocked(target) || target.equals(myId)) return "联系人不存在";
-                String on = personOnionLocked(target);
-                if (on == null || on.isEmpty()) return "该联系人没有私聊地址";
+                if (!hasDmAddressLocked(target)) return "该联系人没有可用的私聊地址";
                 addDmMessageLocked(target, "out", myId, myName, text, ts, newId(), true);
                 enqueueOutboxLocked(new OutboxEntry(target, text, ts));
                 saveLocalDmsLocked();
@@ -2503,9 +2626,8 @@ public class GroupController {
             final String target = dmTarget;
             long ts = System.currentTimeMillis();
             synchronized (lock) {
-                String on = personOnionLocked(target);
-                if (on == null || on.isEmpty()) {
-                    return "对方未公开私聊地址（双方都需运行新版）";
+                if (!hasDmAddressLocked(target)) {
+                    return "对方没有可用的私聊地址";
                 }
                 addDmMessageLocked(target, "out", myId, myName, text, ts, newId(), true);
                 enqueueOutboxLocked(new OutboxEntry(target, text, ts));
@@ -3255,9 +3377,36 @@ public class GroupController {
                             + (lastRouterStatus.isEmpty() ? "" : "（" + lastRouterStatus + "）"));
                 }
             }
-            sam = new I2pSam(Prefs.i2pSamHost(app), Prefs.i2pSamPort(app),
-                    new File(filesDir, "i2p_destination.txt"));
-            sam.start();
+            Throwable lastStartError = null;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (stopRequested || gen != i2pGeneration) return;
+                sam = new I2pSam(Prefs.i2pSamHost(app), Prefs.i2pSamPort(app),
+                        new File(filesDir, "i2p_destination.txt"));
+                try {
+                    sam.start();
+                    lastStartError = null;
+                    break;
+                } catch (Throwable e) {
+                    lastStartError = e;
+                    Diag.log(app, "i2p SAM start retry " + (attempt + 1) + ": "
+                            + safeMessage(e));
+                    if (attempt < 2) {
+                        synchronized (lock) {
+                            if (gen == i2pGeneration) i2pStatus = "I2P SAM 重试中";
+                        }
+                        postChanged();
+                        try {
+                            Thread.sleep(2000);
+                        } catch (InterruptedException ie) {
+                            throw new Exception("I2P 启动被中断");
+                        }
+                    }
+                }
+            }
+            if (lastStartError != null) {
+                if (lastStartError instanceof Exception) throw (Exception) lastStartError;
+                throw new Exception(safeMessage(lastStartError));
+            }
             synchronized (lock) {
                 if (gen != i2pGeneration) return;
                 i2pClient = sam;
@@ -3417,6 +3566,7 @@ public class GroupController {
                 String fromAvatar = sanitizeAvatarSpec(js.optString("fromAvatar", ""));
                 String fromI2p = I2pSam.sanitizeDestination(js.optString("fromI2p", ""));
                 String text = js.optString("text", "");
+                final long msgTs = js.optLong("ts", System.currentTimeMillis());
                 if (!text.isEmpty()) {
                     String nTitle;
                     String md;
@@ -3460,12 +3610,12 @@ public class GroupController {
                         }
                         addDmMessageLocked(senderId, "in", senderId,
                                 displayName == null || displayName.isEmpty() ? from : displayName, text,
-                                js.optLong("ts", System.currentTimeMillis()),
+                                msgTs,
                                 js.optString("id", null), false);
                         saveLocalDmsLocked();
                         nTitle = displayName == null || displayName.isEmpty() ? from : displayName;
                     }
-                    notifyIncoming(senderId, nTitle, text);
+                    notifyIncoming(senderId, nTitle, text, msgTs);
                     synchronized (lock) { md = mode; }
                     if ("host".equals(md)) saveHostState();
                     postChanged();
@@ -3488,7 +3638,7 @@ public class GroupController {
                 deliverDirect(o.peer, o.text, o.ts);
             }
             try {
-                Thread.sleep(6000);
+                Thread.sleep(2000);
             } catch (InterruptedException e) {
                 break;
             }
@@ -3598,7 +3748,7 @@ public class GroupController {
                 last = e;
                 if (maxMillis > 0 && System.currentTimeMillis() > deadline) break;
                 try {
-                    Thread.sleep(3000);
+                    Thread.sleep(2000);
                 } catch (InterruptedException ie) {
                     break;
                 }

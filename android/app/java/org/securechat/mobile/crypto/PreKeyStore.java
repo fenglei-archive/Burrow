@@ -7,6 +7,7 @@ import java.util.Map;
 
 public class PreKeyStore {
     public static final int OPK_POOL = 8;
+    private static final long OPK_RESERVATION_MS = 120000L;
 
     public final Identity identity;
     public int spkId;
@@ -14,6 +15,8 @@ public class PreKeyStore {
     public byte[] spkPub;
     public byte[] spkSig;
     public final LinkedHashMap<Integer, byte[]> opks = new LinkedHashMap<>();
+    /** 已经放进 bundle 但握手尚未完成的 OPK，短时间不再重复发给其他连接。 */
+    private final LinkedHashMap<Integer, Long> reservedOpks = new LinkedHashMap<>();
 
     public static class ParsedBundle {
         public byte[] ikDh;
@@ -65,9 +68,27 @@ public class PreKeyStore {
         );
     }
 
-    public JSONObject bundle() throws Exception {
+    public synchronized JSONObject bundle() throws Exception {
         if (opks.isEmpty()) newOpk();
-        Map.Entry<Integer, byte[]> first = opks.entrySet().iterator().next();
+        long now = System.currentTimeMillis();
+        reservedOpks.entrySet().removeIf(e -> e.getValue() < now);
+        Map.Entry<Integer, byte[]> first = null;
+        for (Map.Entry<Integer, byte[]> e : opks.entrySet()) {
+            if (!reservedOpks.containsKey(e.getKey())) {
+                first = e;
+                break;
+            }
+        }
+        if (first == null) {
+            newOpk();
+            Integer newest = null;
+            for (Integer id : opks.keySet()) {
+                if (!reservedOpks.containsKey(id)) newest = id;
+            }
+            if (newest != null) first = new java.util.AbstractMap.SimpleImmutableEntry<>(newest, opks.get(newest));
+        }
+        if (first == null) throw new Exception("OPK pool exhausted");
+        reservedOpks.put(first.getKey(), now + OPK_RESERVATION_MS);
         int opkId = first.getKey();
         byte[] opkPub = Primitives.x25519Public(first.getValue());
 
@@ -85,6 +106,18 @@ public class PreKeyStore {
         byte[] data = bundleBytes(identity.dhPub, identity.edPub, spkId, spkPub, opkId, opkPub);
         b.put("sig", Primitives.b64e(Primitives.ed25519Sign(identity.edSeed, data)));
         return b;
+    }
+
+    /** 握手使用某个 bundle 时，跳过已被其他并发握手预留的 OPK。 */
+    public synchronized byte[] opkForAccept(int opkId) {
+        long now = System.currentTimeMillis();
+        reservedOpks.entrySet().removeIf(e -> e.getValue() < now);
+        return opks.get(opkId);
+    }
+
+    public synchronized void consumeOpk(int opkId) {
+        opks.remove(opkId);
+        reservedOpks.remove(opkId);
     }
 
     public static ParsedBundle verifyBundle(JSONObject b) throws ProtocolException {

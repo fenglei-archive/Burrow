@@ -32,6 +32,10 @@ public final class Notifier {
     }
 
     public static void show(Context c, String chatKey, String title, String text) {
+        show(c, chatKey, title, text, System.currentTimeMillis());
+    }
+
+    public static void show(Context c, String chatKey, String title, String text, long when) {
         try {
             if (chatKey == null || chatKey.isEmpty()) return;
             if (Prefs.isMuted(c, chatKey)) return;
@@ -57,12 +61,14 @@ public final class Notifier {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
             Notification.Builder b = new Notification.Builder(c, CHANNEL_ID);
+            long shownAt = when > 0 ? when : System.currentTimeMillis();
             b.setSmallIcon(android.R.drawable.stat_sys_download)
                     .setContentTitle(safeTitle)
                     .setContentText(body)
                     .setStyle(new Notification.BigTextStyle().bigText(body))
                     .setAutoCancel(true)
                     .setShowWhen(true)
+                    .setWhen(shownAt)
                     .setContentIntent(pi)
                     .setCategory(Notification.CATEGORY_MESSAGE);
             nm.notify(chatKey.hashCode(), b.build());

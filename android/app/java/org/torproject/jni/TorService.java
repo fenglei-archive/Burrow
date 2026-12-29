@@ -6,7 +6,9 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.os.Binder;
+import android.os.Build;
 import android.os.FileObserver;
 import android.os.IBinder;
 import android.os.Process;
@@ -235,6 +237,20 @@ public class TorService extends Service implements TorControlCommands {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!ensureForegroundNotification()) {
+            stopSelf();
+            return;
+        }
+        broadcastStatus(this, STATUS_STARTING);
+        startTorServiceThread();
+    }
+
+    /**
+     * startForegroundService() 每次调用都要求服务在 5 秒内进入前台。
+     * 会话切换时同一进程内的旧实例可能还在运行，onCreate 不会再次执行，
+     * 因此 onStartCommand 也必须调用一次 startForeground。
+     */
+    private boolean ensureForegroundNotification() {
         try {
             NotificationManager nm =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -247,10 +263,18 @@ public class TorService extends Service implements TorControlCommands {
             b.setContentTitle("Burrow 正在运行");
             b.setContentText("群聊与 Tor 保持在线");
             b.setOngoing(true);
-            startForeground(1001, b.build());
-        } catch (Throwable ignored) {}
-        broadcastStatus(this, STATUS_STARTING);
-        startTorServiceThread();
+            Notification notification = b.build();
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1001, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(1001, notification);
+            }
+            return true;
+        } catch (Throwable e) {
+            Log.e(TAG, "startForeground failed: " + e.getClass().getSimpleName(), e);
+            return false;
+        }
     }
 
     private void tryResumeSavedNode() {
@@ -268,10 +292,18 @@ public class TorService extends Service implements TorControlCommands {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         sendBroadcastStatusIntent(this);
         // 进程被系统回收后由 START_STICKY 重启时（intent == null），自动恢复上次会话节点。
         if (intent == null) tryResumeSavedNode();
         return START_STICKY;
+    }
+
+    public static String getCurrentStatus() {
+        return currentStatus;
     }
 
     public static final String STATUS_CLIENT_CIRCUIT_ESTABLISHED = "CIRCUIT_ESTABLISHED";

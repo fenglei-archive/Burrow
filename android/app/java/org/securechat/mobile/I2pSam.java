@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
  * 实验性 I2P SAM v3 客户端。
@@ -54,7 +55,8 @@ public final class I2pSam {
         if (running) return;
         loadOrGenerateDestination();
         if (privateDestination.isEmpty()) throw new Exception("无法生成 I2P 目的地址");
-        sessionId = "burrow" + Integer.toHexString((int) (System.nanoTime() & 0x7fffffff));
+        // 进程重启后旧的 i2pd 会话可能仍在内存中；使用随机 ID 避免与残留会话冲突。
+        sessionId = "burrow" + UUID.randomUUID().toString().replace("-", "");
         Socket s = open(5000, 60000);
         BufferedInputStream in = new BufferedInputStream(s.getInputStream(), 8192);
         try {

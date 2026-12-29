@@ -1,16 +1,16 @@
-# Burrow Android 11.0.0
+# Burrow Android 11.1.0
 
 Burrow Android 客户端源码。无账号、端到端加密、内置 Tor 与 I2P 的自托管聊天应用。
 
 - 包名：`org.securechat.mobile`
-- 版本：`11.0.0`（versionCode `1205`）
+- 版本：`11.1.0`（versionCode `1217`）
 - 最低系统：Android 8.0（API 26）
 - 架构：`arm64-v8a`
 - 许可证：GPL-3.0（项目根目录 [LICENSE](../LICENSE)）
 
 ## 文档
 
-- [v11.0.0 发行说明](../RELEASE_NOTES_v11.0.0.md)
+- [v11.1.0 发行说明](../RELEASE_NOTES_v11.1.0.md)
 - [构建说明](docs/BUILDING.md)
 - [更新日志](CHANGELOG.md)
 - [社区协议架构](docs/COMMUNITY_ARCHITECTURE.md)
@@ -36,7 +36,7 @@ build.sh      无 Gradle 构建脚本
 ```bash
 cd android
 BURROW_KEYSTORE_PASS='<你的签名口令>' \
-  bash build.sh 11.0.0 1205 Burrow-v11.0.0.apk
+  bash build.sh 11.1.0 1217 Burrow-v11.1.0.apk
 ```
 
 构建脚本不会从仓库读取发布签名私钥；发布签名材料由维护者单独保管。
@@ -46,6 +46,8 @@ BURROW_KEYSTORE_PASS='<你的签名口令>' \
 - X3DH + Double Ratchet 端到端加密
 - 内置 Tor / Snowflake 桥，Tor / I2P 自动双通道
 - 群聊与独立私聊，群主中转、群消息逐成员加密
+- 群聊/私聊图片消息，自动压缩、分块加密传输与合并显示
+- 添加联系人自动握手，支持单方发起私聊与重新发送握手申请
 - 多会话注册表、会话中心与后台副本同步
 - SQLCipher 数据库与 Keystore 口令保护
 - 启动动画、新手引导、二维码 / 剪贴板邀请

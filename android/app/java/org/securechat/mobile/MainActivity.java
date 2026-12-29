@@ -53,6 +53,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -63,8 +64,13 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * V10 单 Activity IM 界面：底部三 tab（消息/联系人/个人），会话全屏页。
@@ -73,6 +79,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
     static final int REQ_PICK_AVATAR = 3002;
     static final int REQ_NOTIF = 3001;
     static final int REQ_SCAN_QR = 3003;
+    static final int REQ_PICK_CHAT_IMAGE = 3004;
     static final String EXTRA_OPEN_CHAT = "open_chat";
 
     private GroupController controller;
@@ -87,16 +94,25 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private FrameLayout content;
     private LinearLayout bottomNav;
     private String pendingOpenChat = null;
+    private String pendingChatImagePeer = null;
 
     // 会话页控件（进入会话时创建，刷新消息时不重建）
     private LinearLayout chatMessagesBox;
     private ScrollView chatScroll;
+    private boolean chatScrollInitialized = false;
     private EditText chatInput;
     private TextView chatTitleView;
     private AvatarView chatHeaderAvatar;
     private Bitmap selfAvatarCache;
     private String selfAvatarCacheKey = "";
     private final LruCache<String, Bitmap> receivedAvatarCache = new LruCache<>(64);
+    private final LruCache<String, Bitmap> chatImageCache =
+            new LruCache<String, Bitmap>(12 * 1024 * 1024) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value == null ? 0 : value.getByteCount();
+                }
+            };
     private Updater.PromptListener updatePromptListener;
     private Updater.Info pendingInstallInfo;
     private Updater.Info pendingUpdatePrompt;
@@ -247,6 +263,32 @@ public class MainActivity extends Activity implements GroupController.Listener {
         } else if (requestCode == REQ_SCAN_QR) {
             if (resultCode == RESULT_OK && data != null) {
                 handleQrText(data.getStringExtra(ScanActivity.EXTRA_QR));
+            }
+        } else if (requestCode == REQ_PICK_CHAT_IMAGE) {
+            if (resultCode != RESULT_OK) {
+                pendingChatImagePeer = null;
+                return;
+            }
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                String target = pendingChatImagePeer;
+                pendingChatImagePeer = null;
+                if (target == null) return;
+                if (!inChat || chatPeer == null || !chatPeer.equals(target)) {
+                    toast("聊天已切换，已取消发送");
+                    return;
+                }
+                importChatImage(data.getData(), target);
+            } else if (resultCode == RESULT_OK && data != null
+                    && data.getClipData() != null && data.getClipData().getItemCount() > 0
+                    && pendingChatImagePeer != null) {
+                // 部分系统照片选择器把单张图片放在 ClipData 中。
+                String target = pendingChatImagePeer;
+                pendingChatImagePeer = null;
+                if (!inChat || chatPeer == null || !chatPeer.equals(target)) {
+                    toast("聊天已切换，已取消发送");
+                    return;
+                }
+                importChatImage(data.getClipData().getItemAt(0).getUri(), target);
             }
         }
     }
@@ -818,6 +860,16 @@ public class MainActivity extends Activity implements GroupController.Listener {
         if (!modeText.isEmpty()) {
             TextView mt = hintText(modeText + " · " + modeHint(mode));
             c.addView(mt, matchWrap(10));
+        }
+        if ("solo".equals(mode)) {
+            c.addView(hintText("现在是私聊节点。需要群聊时可以先切换；切换会停止当前私聊，聊天记录和联系人会保留。"),
+                    matchWrap(8));
+            TextView createGroup = filledButton("创建群聊", p.accent, p.onAccent);
+            createGroup.setOnClickListener(v -> confirmSwitchToGroup(true));
+            c.addView(createGroup, matchWrap(8));
+            TextView joinGroup = outlineButton("加入别人的群聊", p.text,
+                    v -> confirmSwitchToGroup(false));
+            c.addView(joinGroup, matchWrap(6));
         }
         String i2pB32 = controller.getMyI2pB32();
         if (i2pB32 != null && !i2pB32.isEmpty()) {
@@ -2728,6 +2780,31 @@ public class MainActivity extends Activity implements GroupController.Listener {
         });
     }
 
+    /** 私聊节点在线时，允许用户带着确认停止私聊并切换到群聊。 */
+    private void confirmSwitchToGroup(boolean create) {
+        if ("idle".equals(controller.getStatus())) {
+            if (create) showCreateGroupDialog();
+            else showJoinDialog();
+            return;
+        }
+        Dlg d = createDialog(create ? "创建群聊" : "加入群聊",
+                "当前正在运行私聊节点。Burrow 同一时间只运行一个活动节点；继续会先停止当前私聊，"
+                        + "聊天记录和联系人会保留，然后打开" + (create ? "创建群聊" : "加入群聊") + "。");
+        addDialogButtons(d, "取消", "停止私聊并继续", () -> {
+            controller.reset();
+            settingsOpen = false;
+            inChat = false;
+            tab = "messages";
+            chatPeer = "";
+            chatInput = null;
+            chatMessagesBox = null;
+            showCurrentScreen();
+            if (create) showCreateGroupDialog();
+            else showJoinDialog();
+            return true;
+        });
+    }
+
     // ======================= 开始/加入/添加 对话框 =======================
 
     private void showMainActions() {
@@ -2942,7 +3019,8 @@ public class MainActivity extends Activity implements GroupController.Listener {
 
     private void showAddContactDialog(String preName, String preOnion, String preFpr, String preI2p) {
         Dlg d = createDialog("添加私聊联系人",
-                "打开对话框时会自动识别剪贴板里的 Tor 洋葱地址、身份指纹和 I2P 地址（完整目的地址或 .b32.i2p）。");
+                "打开对话框时会自动识别剪贴板里的 Tor 洋葱地址、身份指纹和 I2P 地址（完整目的地址或 .b32.i2p）。"
+                        + "添加后直接发一条消息即可；对方在线收到后会自动把你加入联系人，不需要对方先扫你的码。");
         EditText name = dialogEdit("对方昵称", "", d.box);
         EditText onion = dialogEdit("对方的洋葱地址 xxxx.onion", "", d.box);
         onion.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -2993,7 +3071,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
             d.box.addView(hint, matchWrap(4));
         }
 
-        addDialogButtons(d, "取消", "添加", () -> {
+        addDialogButtons(d, "取消", "添加并握手", () -> {
             String err = controller.addContact(name.getText().toString(),
                     onion.getText().toString(), fpr.getText().toString(),
                     i2p.getText().toString());
@@ -3001,8 +3079,19 @@ public class MainActivity extends Activity implements GroupController.Listener {
                 toast(err);
                 return false;
             }
-            toast("已添加联系人");
-            if ("contacts".equals(tab)) showCurrentScreen();
+            String id = InviteParser.normalizeFpr(fpr.getText().toString());
+            if (id != null) {
+                openChat(id);
+                String hs = controller.send(GroupController.HANDSHAKE_PREFIX);
+                if (hs != null) {
+                    toast("已添加联系人；握手申请暂未发出：" + hs);
+                } else {
+                    toast("已添加联系人，握手申请已发送");
+                }
+            } else {
+                toast("已添加联系人");
+                showCurrentScreen();
+            }
             return true;
         });
     }
@@ -3182,6 +3271,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
     }
 
     private View buildChatScreen() {
+        chatScrollInitialized = false;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(p.bg);
@@ -3240,8 +3330,12 @@ public class MainActivity extends Activity implements GroupController.Listener {
         inputBar.setBackgroundColor(p.topBar);
         inputBar.setPadding(dp(10), dp(8), dp(10), dp(8));
 
+        TextView attach = barButton("＋", v -> pickChatImage());
+        attach.setContentDescription("发送图片");
+        inputBar.addView(attach, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
         chatInput = new EditText(this);
-        chatInput.setHint("输入消息");
+        chatInput.setHint("输入消息，或点＋发图片");
         chatInput.setTextColor(p.text);
         chatInput.setHintTextColor(p.dim);
         chatInput.setTextSize(15);
@@ -3283,8 +3377,200 @@ public class MainActivity extends Activity implements GroupController.Listener {
         chatInput.setText("");
     }
 
+    private void pickChatImage() {
+        if (!inChat) return;
+        pendingChatImagePeer = chatPeer;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                Intent pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                pick.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 1);
+                startActivityForResult(pick, REQ_PICK_CHAT_IMAGE);
+            } else {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.setType("image/*");
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(Intent.createChooser(pick, "选择图片"),
+                        REQ_PICK_CHAT_IMAGE);
+            }
+        } catch (Throwable e) {
+            try {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.setType("image/*");
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(Intent.createChooser(pick, "选择图片"),
+                        REQ_PICK_CHAT_IMAGE);
+            } catch (Throwable e2) {
+                pendingChatImagePeer = null;
+                toast("没有可用的图片选择器");
+            }
+        }
+    }
+
+    /** 在后台把相册图片压成适合文本分块传输的 JPEG，再交给当前聊天发送。 */
+    private void importChatImage(final Uri uri, final String targetPeer) {
+        toast("正在处理图片…");
+        new Thread(() -> {
+            try {
+                byte[] raw = readUriBytes(uri, 30 * 1024 * 1024);
+                Bitmap bmp = decodeChatBitmap(raw);
+                if (bmp == null) throw new Exception("图片解码失败");
+                byte[] jpeg = compressChatImage(bmp);
+                if (jpeg == null || jpeg.length == 0) throw new Exception("图片压缩失败");
+                final String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!inChat || chatPeer == null || !chatPeer.equals(targetPeer)) {
+                        toast("聊天已切换，已取消发送");
+                        return;
+                    }
+                    sendChatImageBase64(b64);
+                });
+            } catch (Throwable e) {
+                runOnUiThread(() -> toast("图片读取失败"));
+            }
+        }, "sc-chat-image").start();
+    }
+
+    private byte[] readUriBytes(Uri uri, int maxBytes) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) throw new Exception("无法打开图片");
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            int total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes) throw new Exception("图片过大");
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            try { in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private Bitmap decodeChatBitmap(byte[] raw) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxSide / sample > 1800) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap b = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+            if (b == null) return null;
+            try {
+                ExifInterface exif = new ExifInterface(new ByteArrayInputStream(raw));
+                int o = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL);
+                Matrix m = new Matrix();
+                switch (o) {
+                    case ExifInterface.ORIENTATION_ROTATE_90: m.postRotate(90); break;
+                    case ExifInterface.ORIENTATION_ROTATE_180: m.postRotate(180); break;
+                    case ExifInterface.ORIENTATION_ROTATE_270: m.postRotate(270); break;
+                    case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.postScale(-1, 1); break;
+                    case ExifInterface.ORIENTATION_FLIP_VERTICAL: m.postScale(1, -1); break;
+                    case ExifInterface.ORIENTATION_TRANSPOSE:
+                        m.postRotate(90); m.postScale(-1, 1); break;
+                    case ExifInterface.ORIENTATION_TRANSVERSE:
+                        m.postRotate(270); m.postScale(-1, 1); break;
+                    default: break;
+                }
+                if (!m.isIdentity()) {
+                    Bitmap rotated = Bitmap.createBitmap(b, 0, 0, b.getWidth(),
+                            b.getHeight(), m, true);
+                    if (rotated != b) b.recycle();
+                    b = rotated;
+                }
+            } catch (Throwable ignored) {}
+            int w = b.getWidth();
+            int h = b.getHeight();
+            int side = Math.max(w, h);
+            if (side > 1280) {
+                float sc = 1280f / side;
+                Bitmap scaled = Bitmap.createScaledBitmap(b,
+                        Math.max(1, Math.round(w * sc)),
+                        Math.max(1, Math.round(h * sc)), true);
+                if (scaled != b) b.recycle();
+                b = scaled;
+            }
+            return b;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private byte[] compressChatImage(Bitmap source) {
+        if (source == null) return null;
+        Bitmap b = source;
+        int quality = 82;
+        byte[] data = null;
+        for (int i = 0; i < 8; i++) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            b.compress(Bitmap.CompressFormat.JPEG, quality, out);
+            data = out.toByteArray();
+            if (data.length <= 150 * 1024) break;
+            if (quality > 55) {
+                quality -= 10;
+                continue;
+            }
+            int w = b.getWidth();
+            int h = b.getHeight();
+            if (Math.max(w, h) <= 320) break;
+            int nw = Math.max(1, Math.round(w * 0.8f));
+            int nh = Math.max(1, Math.round(h * 0.8f));
+            Bitmap scaled = Bitmap.createScaledBitmap(b, nw, nh, true);
+            if (scaled != b) b.recycle();
+            b = scaled;
+            quality = 72;
+        }
+        return data;
+    }
+
+    private void sendChatImageBase64(String b64) {
+        if (b64 == null || b64.isEmpty()) return;
+        int chunkSize = GroupController.IMAGE_CHUNK_SIZE;
+        int total = (b64.length() + chunkSize - 1) / chunkSize;
+        if (total < 1 || total > 32) {
+            toast("图片过大，请选择更小的图片");
+            return;
+        }
+        final String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        final String targetActive = controller.getActiveChatId();
+        final String targetMode = controller.getMode();
+        final String source = b64;
+        // 分块发送会连续加密/落库；放到后台线程，避免点击发图后主界面卡住。
+        new Thread(() -> {
+            for (int i = 1; i <= total; i++) {
+                if (!targetActive.equals(controller.getActiveChatId())
+                        || !targetMode.equals(controller.getMode())) {
+                    runOnUiThread(() -> toast("聊天已切换，图片发送已取消"));
+                    return;
+                }
+                int from = (i - 1) * chunkSize;
+                int to = Math.min(source.length(), from + chunkSize);
+                String chunk = source.substring(from, to);
+                String text = GroupController.IMAGE_CHUNK_PREFIX + id + ":" + i + ":"
+                        + total + "]]" + chunk;
+                String err = controller.send(text);
+                if (err != null) {
+                    final String message = err;
+                    runOnUiThread(() -> toast("发送图片失败：" + message));
+                    return;
+                }
+            }
+            runOnUiThread(() -> toast("图片已发送"));
+        }, "sc-image-send").start();
+    }
+
     private void renderChat() {
         if (chatMessagesBox == null || chatTitleView == null) return;
+        boolean wasNearBottom = !chatScrollInitialized || isChatNearBottom();
+        final int oldScrollY = chatScroll == null ? 0 : chatScroll.getScrollY();
         controller.markRead(chatPeer);
         chatTitleView.setText(chatTitle());
         if (chatHeaderAvatar != null) {
@@ -3299,7 +3585,8 @@ public class MainActivity extends Activity implements GroupController.Listener {
             }
         }
         chatMessagesBox.removeAllViews();
-        List<GroupController.Message> msgs = controller.getMessages();
+        List<GroupController.Message> rawMessages = controller.getMessages();
+        List<GroupController.Message> msgs = collapseImageMessages(rawMessages);
         if (msgs.isEmpty()) {
             chatMessagesBox.addView(emptyHint(chatPeer.isEmpty()
                     ? "还没有群消息，发送第一条消息吧"
@@ -3322,9 +3609,95 @@ public class MainActivity extends Activity implements GroupController.Listener {
             }
             chatMessagesBox.addView(messageView(m));
         }
-        if (chatScroll != null) {
-            chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+        chatScrollInitialized = true;
+        final ScrollView scroll = chatScroll;
+        if (scroll != null) {
+            scroll.post(() -> {
+                if (wasNearBottom) scroll.fullScroll(View.FOCUS_DOWN);
+                else scroll.scrollTo(0, oldScrollY);
+            });
         }
+    }
+
+    private boolean isChatNearBottom() {
+        if (chatScroll == null) return true;
+        View child = chatScroll.getChildAt(0);
+        if (child == null) return true;
+        int viewport = chatScroll.getHeight()
+                - chatScroll.getPaddingTop() - chatScroll.getPaddingBottom();
+        if (viewport <= 0) return true;
+        int maxScroll = Math.max(0, child.getHeight() - viewport);
+        return chatScroll.getScrollY() >= maxScroll - dp(64);
+    }
+
+    /** 把同一张图片的多个传输分块合并成一条图片消息；缺块时先显示接收占位。 */
+    private List<GroupController.Message> collapseImageMessages(
+            List<GroupController.Message> raw) {
+        Map<String, List<GroupController.Message>> byImage = new LinkedHashMap<>();
+        if (raw != null) {
+            for (GroupController.Message m : raw) {
+                String[] c = GroupController.parseImageChunk(m.text);
+                if (c == null) continue;
+                List<GroupController.Message> list = byImage.get(c[0]);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    byImage.put(c[0], list);
+                }
+                list.add(m);
+            }
+        }
+        List<GroupController.Message> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (raw != null) {
+            for (GroupController.Message m : raw) {
+                String[] c = GroupController.parseImageChunk(m.text);
+                if (c == null) {
+                    out.add(m);
+                    continue;
+                }
+                String id = c[0];
+                if (!seen.add(id)) continue;
+                List<GroupController.Message> parts = byImage.get(id);
+                int total = 0;
+                if (parts != null) {
+                    for (GroupController.Message p : parts) {
+                        String[] pc = GroupController.parseImageChunk(p.text);
+                        if (pc != null) {
+                            try { total = Math.max(total, Integer.parseInt(pc[2])); }
+                            catch (Exception ignored) {}
+                        }
+                    }
+                }
+                String[] data = new String[Math.max(0, total) + 1];
+                int have = 0;
+                if (parts != null && total > 0) {
+                    for (GroupController.Message p : parts) {
+                        String[] pc = GroupController.parseImageChunk(p.text);
+                        if (pc == null) continue;
+                        try {
+                            int idx = Integer.parseInt(pc[1]);
+                            if (idx > 0 && idx <= total && data[idx] == null) {
+                                data[idx] = pc[3];
+                                have++;
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+                boolean complete = total > 0 && have == total;
+                String syntheticText;
+                if (complete) {
+                    StringBuilder sb = new StringBuilder(GroupController.IMAGE_PREFIX);
+                    for (int i = 1; i <= total; i++) sb.append(data[i]);
+                    syntheticText = sb.toString();
+                } else {
+                    syntheticText = GroupController.IMAGE_PENDING_PREFIX
+                            + "图片接收中（" + have + "/" + total + "）";
+                }
+                out.add(new GroupController.Message(m.dir, m.from, m.fromId,
+                        syntheticText, m.ts, m.id, m.read));
+            }
+        }
+        return out;
     }
 
     private View messageView(GroupController.Message m) {
@@ -3383,22 +3756,11 @@ public class MainActivity extends Activity implements GroupController.Listener {
         if (out) nameLp.gravity = Gravity.END;
         col.addView(name, nameLp);
 
-        TextView tv = new TextView(this);
-        tv.setText(m.text);
-        tv.setTextSize(15);
-        tv.setTextColor(out ? p.outText : p.inText);
-        tv.setPadding(dp(12), dp(9), dp(12), dp(9));
-        int maxW = Math.max(dp(120),
-                getResources().getDisplayMetrics().widthPixels - dp(136));
-        tv.setMaxWidth(maxW);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(16));
-        bg.setColor(out ? p.outBubble : p.inBubble);
-        tv.setBackground(bg);
+        View bubble = buildMessageBubble(m, out);
         LinearLayout.LayoutParams bubbleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         if (out) bubbleLp.gravity = Gravity.END;
-        col.addView(tv, bubbleLp);
+        col.addView(bubble, bubbleLp);
 
         AvatarView av = new AvatarView(this);
         if (out) {
@@ -3423,6 +3785,91 @@ public class MainActivity extends Activity implements GroupController.Listener {
         return row;
     }
 
+    private View buildMessageBubble(GroupController.Message m, boolean out) {
+        String text = m.text == null ? "" : m.text;
+        if (text.startsWith(GroupController.HANDSHAKE_PREFIX)) {
+            TextView tv = new TextView(this);
+            tv.setText(out ? "已发送握手申请" : "对方请求建立私聊");
+            tv.setTextSize(13);
+            tv.setTextColor(p.dim);
+            tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(16));
+            bg.setColor(p.card);
+            tv.setBackground(bg);
+            return tv;
+        }
+        if (text.startsWith(GroupController.IMAGE_PENDING_PREFIX)) {
+            TextView tv = new TextView(this);
+            tv.setText(text.substring(GroupController.IMAGE_PENDING_PREFIX.length()));
+            tv.setTextSize(14);
+            tv.setTextColor(p.dim);
+            tv.setPadding(dp(12), dp(9), dp(12), dp(9));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(16));
+            bg.setColor(out ? p.outBubble : p.inBubble);
+            tv.setBackground(bg);
+            return tv;
+        }
+        if (text.startsWith(GroupController.IMAGE_PREFIX)) {
+            String key = text.length() + ":" + text.hashCode();
+            Bitmap bmp = chatImageCache.get(key);
+            if (bmp == null) {
+                try {
+                    byte[] bytes = Base64.decode(
+                            text.substring(GroupController.IMAGE_PREFIX.length()),
+                            Base64.DEFAULT);
+                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                } catch (Throwable ignored) {}
+                if (bmp != null) chatImageCache.put(key, bmp);
+            }
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setAdjustViewBounds(true);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setMaxWidth(dp(240));
+                iv.setMaxHeight(dp(320));
+                iv.setPadding(dp(3), dp(3), dp(3), dp(3));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(dp(16));
+                bg.setColor(out ? p.outBubble : p.inBubble);
+                iv.setBackground(bg);
+                final Bitmap shown = bmp;
+                iv.setOnClickListener(v -> showImageViewer(shown));
+                return iv;
+            }
+            text = "[图片损坏]";
+        }
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(15);
+        tv.setTextColor(out ? p.outText : p.inText);
+        tv.setPadding(dp(12), dp(9), dp(12), dp(9));
+        int maxW = Math.max(dp(120),
+                getResources().getDisplayMetrics().widthPixels - dp(136));
+        tv.setMaxWidth(maxW);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(16));
+        bg.setColor(out ? p.outBubble : p.inBubble);
+        tv.setBackground(bg);
+        return tv;
+    }
+
+    private void showImageViewer(Bitmap bmp) {
+        if (bmp == null) return;
+        Dlg d = createDialog("图片", null);
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int maxH = Math.min(dp(520),
+                getResources().getDisplayMetrics().heightPixels - dp(220));
+        iv.setMaxHeight(Math.max(dp(180), maxH));
+        d.box.addView(iv, matchWrap(4));
+        addDialogButtons(d, "关闭", null, null);
+    }
+
     private void showChatMenu() {
         Dlg d = createDialog(chatTitle(), null);
         GroupController.MemberInfo info = chatPeer.isEmpty() ? null : findMember(chatPeer);
@@ -3444,6 +3891,14 @@ public class MainActivity extends Activity implements GroupController.Listener {
         }
         final String muteKey = currentChatKey();
         final boolean muted = Prefs.isMuted(this, muteKey);
+        if (!chatPeer.isEmpty()) {
+            d.box.addView(menuItem("重新发送握手申请", p.text, v -> {
+                d.dialog.dismiss();
+                String err = controller.send(GroupController.HANDSHAKE_PREFIX);
+                if (err != null) toast("握手申请未发出：" + err);
+                else toast("握手申请已发送");
+            }));
+        }
         d.box.addView(menuItem(muted ? "关闭消息免打扰" : "开启消息免打扰", p.text, v -> {
             Prefs.setMuted(this, muteKey, !muted);
             d.dialog.dismiss();

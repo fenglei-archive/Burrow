@@ -14,37 +14,41 @@
 
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
-| Android | Burrow | **11.0.0** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.0.0/Burrow-v11.0.0.apk) |
+| Android | Burrow | **11.1.0** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.1.0/Burrow-v11.1.0.apk) |
 | Windows 10/11 x64 | burrowin | 0.1.0 | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.1.0/burrowin-v0.1.0-win64.zip) |
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。
 - 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 才在主页弹窗提示。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
-- v11.0.0 更新介绍：[RELEASE_NOTES_v11.0.0.md](RELEASE_NOTES_v11.0.0.md)
+- v11.1.0 更新介绍：[RELEASE_NOTES_v11.1.0.md](RELEASE_NOTES_v11.1.0.md)
+- 上一个正式版 v11.0.0 更新介绍：[RELEASE_NOTES_v11.0.0.md](RELEASE_NOTES_v11.0.0.md)
 
-## v11.0.0 更新亮点
+## v11.1.0 更新亮点
 
-从上一个正式版 **v10.0.22** 到 **v11.0.0**，Android 客户端完成了一次架构级升级：
+从上一个正式版 **v11.0.0** 到 **v11.1.0**，Android 客户端补充了日常聊天所需的关键功能并修复了一组稳定性问题：
 
-- **本地数据加密**：SQLCipher 全库加密、Android Keystore 包装数据库口令、旧明文数据库自动迁移；群聊/私聊状态 JSON 也接入加密。
-- **多会话基础**：会话注册表、会话中心、已保存会话切换；已保存的加入群在后台同步副本。
-- **多副本同步**：签名事件、Ed25519 校验、群密钥 AEAD 加密、副本双向 HMAC 鉴权、持久化游标和后台增量拉取。
-- **Tor / I2P 自动双通道**：群聊和私聊都可以同时尝试 Tor 与 I2P，先连通用先成功；失败自动切换。
-- **I2P 正式化**：内置 i2pd 路由，不再需要另装 Java I2P / i2pd；名片、二维码、群邀请和剪贴板都支持 Tor + I2P 地址。
-- **界面与新手体验**：启动动画、首次使用引导、简化入口、分组设置页和随屏帮助。
+- **图片消息**：群聊和私聊支持发送图片，自动压缩、分块加密传输、接收合并、缩略图与点击查看大图。
+- **主动握手**：添加联系人自动发送握手申请，不再需要双方互相扫码；聊天菜单支持重新发送。
+- **会话稳定性**：修复切换会话、Tor 启动中关闭节点、`ForegroundServiceDidNotStartInTimeException` 等闪退问题。
+- **并发握手修复**：OPK bundle 增加短时预留，修复 `unknown one-time prekey id` 和“no ack”重试；图片连续发送更稳定。
+- **延迟与通知**：消息按发送时间排序；通知使用原始时间，超过 5 分钟的旧消息只计未读；缩短重试和副本同步周期。
+- **滚动修复**：聊天页上滑查看旧消息时不再被刷新拉回最底部。
+- **I2P 稳定性**：SAM 会话 ID 随机化并加入启动重试。
 
-完整说明、安全边界和升级注意事项见 [RELEASE_NOTES_v11.0.0.md](RELEASE_NOTES_v11.0.0.md)。
+完整说明、安全边界和升级注意事项见 [RELEASE_NOTES_v11.1.0.md](RELEASE_NOTES_v11.1.0.md)。
 
 ## 特性
 
-### Android：Burrow 11.0.0
+### Android：Burrow 11.1.0
 
 - **无账号、无中心服务器**：身份密钥在本机生成，不需要手机号或邮箱。
 - **端到端加密**：X3DH + Double Ratchet、ChaCha20-Poly1305、消息头认证与定长填充。
 - **Tor 洋葱服务**：Android 内置 Tor 与 Snowflake 桥。
 - **Tor / I2P 双通道**：群聊、私聊连接可并行尝试 Tor 和 I2P，先连通的通道生效；连接断开后重连会再次尝试两条路径。
 - **群聊**：群主设备作为中转节点，成员凭 onion + 指纹邀请加入；群聊和私聊均支持 I2P 地址。
+- **图片消息**：图片压缩后分块加密传输，接收端合并展示；群聊和私聊都可用。
+- **联系人握手**：添加联系人后可自动发送握手申请，接收端无需提前扫描发起方二维码。
 - **独立私聊**：每个人拥有私聊收件箱，直连对方 onion 或 I2P 地址，不经群主。
 - **个人私聊节点**：不建群也能添加联系人、一对一聊天。
 - **多会话**：会话注册表与会话中心；当前前台只能有一个活动会话，其他已保存加入群通过后台副本同步。
@@ -70,7 +74,7 @@
 
 ## 验证状态
 
-- Android 11.0.0：正式构建通过 `javac → D8 → aapt → zipalign → apksigner` 全套流程，APK 已签名并通过 v2/v3 校验。
+- Android 11.1.0：正式构建通过 `javac → D8 → aapt → zipalign → apksigner` 全套流程，APK 已签名并通过 v2/v3 校验。
 - Android 核心纯 JVM 回归测试覆盖同步鉴权、同步存储、运行时、线协议、事件日志、旧数据导入、会话记录、群事件核心和传输适配器。
 - Windows 桌面版：62 项 loopback 端到端测试、21 项 UI 组件测试通过；Linux Xvfb 下做过窗口启动冒烟。
 - **尚未在真实 Windows 10/11 机器上测试 GUI、托盘、Tor 引导与防火墙。**
@@ -84,6 +88,7 @@
 ├── desktop/                   Windows 客户端源码、打包脚本与测试
 ├── README.md
 ├── CHANGELOG.md
+├── RELEASE_NOTES_v11.1.0.md
 ├── RELEASE_NOTES_v11.0.0.md
 ├── LICENSE                    GPL-3.0
 └── THIRD_PARTY_NOTICES.md
@@ -102,7 +107,7 @@ Android 使用 Java 17 与 Android SDK 工具链，不依赖 Gradle：
 cd android
 # 先准备 sdk/、sdk-dl/、libs/、tor-aar/ 中的依赖，详见 docs/BUILDING.md
 BURROW_KEYSTORE_PASS='<你的签名口令>' \
-  bash build.sh 11.0.0 1205 Burrow-v11.0.0.apk
+  bash build.sh 11.1.0 1217 Burrow-v11.1.0.apk
 ```
 
 Windows 桌面版：
