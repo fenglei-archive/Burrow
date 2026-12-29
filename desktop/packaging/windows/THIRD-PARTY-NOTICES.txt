@@ -1,4 +1,4 @@
-burrowin 0.1.0 — 第三方组件声明
+burrowin 0.2.0 — 第三方组件声明
 ================================
 
 burrowin 桌面端自身代码的许可证：仓库当前未提供项目 LICENSE 文件；在发布者补充正式许可证之前，
@@ -40,4 +40,11 @@ burrowin 桌面端自身代码的许可证：仓库当前未提供项目 LICENSE
 6. OpenJDK 17
    - 通过 Eclipse Temurin JRE 提供；许可证信息见 jre/legal/。
 
-打包完整性校验值见发行目录的 SHA256SUMS-0.1.0.txt。
+7. i2pd 3.0.0 (Windows x64)
+   - 文件：i2p/i2pd.exe、i2p/certificates/
+   - 来源：https://github.com/PurpleI2P/i2pd/releases/tag/3.0.0
+   - 许可证：BSD 3-Clause（i2pd 项目）；随附第三方组件的许可证以其发行包为准。
+   - 修改：未修改二进制；为兼容运行，由程序在用户数据目录生成 i2pd.conf 并复制证书目录。
+   - 用途：Windows 桌面端内置的 I2P 路由与 SAM 桥。
+
+打包完整性校验值见发行目录的 SHA256SUMS-0.2.0.txt。
