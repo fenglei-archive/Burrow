@@ -1,3 +1,7 @@
+## Burrow v11 alpha.21（11.0.0-alpha.21，预发布）
+
+Burrow v11 alpha.21：ReplicaSyncPeer、TransportSyncRuntime、SyncListener；Endpoint 优先级/回退拉取，来源游标持久化，本地回环同步服务；SyncRuntimeTest 191 通过。尚未接 UI/TorService 入站，多会话并发未实现。
+
 ## Burrow v11 alpha.20（11.0.0-alpha.20，预发布）
 
 Burrow v11 alpha.20：eventsAfter 查询、DatabaseReplicaStore、SyncCursorStore/DatabaseSyncCursorStore、ReplicaSyncCoordinator、Ed25519EventValidator；SyncStoreTest 90 通过。尚未接入 UI/真实网络，多会话并发未实现。
