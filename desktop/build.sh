@@ -61,6 +61,12 @@ if [ "$BUNDLE_RUNTIME" = "1" ] && [ -f windows-runtime/jre/bin/javaw.exe ] \
   cp -a windows-runtime/tor-bundle/data/geoip6 "$STAGE/tor/geoip6"
   [ -f windows-runtime/tor-bundle/data/torrc-defaults ] && cp "windows-runtime/tor-bundle/data/torrc-defaults" "$STAGE/tor/torrc-defaults"
   [ -d windows-runtime/tor-bundle/docs ] && cp -a windows-runtime/tor-bundle/docs "$STAGE/tor/docs"
+  if [ -d windows-runtime/i2p ] && [ -f windows-runtime/i2p/i2pd.exe ]; then
+    echo "      bundling i2pd Windows runtime"
+    cp -a windows-runtime/i2p "$STAGE/i2p"
+  else
+    echo "      WARNING: Windows i2pd runtime not found; I2P will use external SAM only." >&2
+  fi
   HAS_RUNTIME=1
 else
   echo "      WARNING: Windows runtime cache not found; building a smaller package without jre/tor." >&2
