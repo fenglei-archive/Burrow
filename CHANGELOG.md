@@ -1,3 +1,7 @@
+## Burrow v11 alpha（11.0.0-alpha，预发布）
+
+Burrow v11 alpha（11.0.0-alpha）实验预发布：开始尝试 I2P + Tor 并存的联系方式。Tor 仍然保留；设置里开启 I2P 联系人后，通过外部 I2P 路由器的 SAM 桥（默认 127.0.0.1:7656）创建持久 I2P 目的地址和并行收件箱，群主/成员/个人私聊模式均可接收 I2P 私聊；私聊发送优先尝试 I2P，失败回退 Tor；名片与私聊二维码携带 I2P 地址，分享名片图片显示 I2P b32。限制：需要自行运行 i2pd/Java I2P 并开启 SAM 桥，I2P 路由未内置；群聊仍走 Tor；真机与真实 I2P 路由器尚未验证。
+
 # Burrow / securechat 历史版本更新日志
 
 所有历史版本的 APK 与更新说明见 GitHub Releases，以下为从新到旧排序。
