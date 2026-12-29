@@ -1,3 +1,7 @@
+## Burrow v11 alpha.14（11.0.0-alpha.14，预发布）
+
+Burrow v11 alpha.14：群成员 welcome history 写入 live_messages 并按签名去重；成员连接前从新库恢复本地群历史，welcome 到达后合并。
+
 ## Burrow v11 alpha.13（11.0.0-alpha.13，预发布）
 
 Burrow v11 alpha.13：群主的群历史读取从旧 JSON 切到新数据库，数据库为空时回退 JSON；群主欢迎使用同一份历史。群成员欢迎历史还未切库。
