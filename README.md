@@ -14,13 +14,14 @@
 
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
-| Android | Burrow | **11.2.2** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.2.2/Burrow-v11.2.2.apk) |
+| Android | Burrow | **11.2.3** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.2.3/Burrow-v11.2.3.apk) |
 | Windows 10/11 x64 | burrowin | **0.2.3** | [setup.exe](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.2.3/burrowin-v0.2.3-win64-setup.exe) / [便携 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.2.3/burrowin-v0.2.3-win64.zip) |
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。11.2.0 起启动时检查稳定版，发现更新后强制弹窗。
 - 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 在主页强制更新。已安装的旧二进制只能显示自身已有的普通更新提示。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
+- v11.2.3 更新介绍：[RELEASE_NOTES_v11.2.3.md](RELEASE_NOTES_v11.2.3.md)
 - v11.2.2 更新介绍：[RELEASE_NOTES_v11.2.2.md](RELEASE_NOTES_v11.2.2.md)
 - v11.2.1 更新介绍：[RELEASE_NOTES_v11.2.1.md](RELEASE_NOTES_v11.2.1.md)
 - v11.2.0 更新介绍：[RELEASE_NOTES_v11.2.0.md](RELEASE_NOTES_v11.2.0.md)
