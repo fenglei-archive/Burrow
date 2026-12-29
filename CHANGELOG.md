@@ -1,3 +1,7 @@
+## Burrow v11 alpha.16（11.0.0-alpha.16，预发布）
+
+Burrow v11 alpha.16：数据库 v5 sessions 注册表、SessionRegistry；host/join/solo 就绪时登记当前活动会话，设置可查看会话注册表；新增 Tor/I2P 出站传输适配器（未接线）。仍是单活动会话网络。
+
 ## Burrow v11 alpha.15（11.0.0-alpha.15，预发布）
 
 Burrow v11 alpha.15：私聊发送 outbox 数据库化；pending/failed 跨重启恢复，JSON outbox 仅作迁移兜底；稳定 outbox id 去重，发送成功标记 done。旧 JSON 仍保留；群消息发送队列和多会话运行时后续。
