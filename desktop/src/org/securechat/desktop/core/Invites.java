@@ -11,6 +11,7 @@ public final class Invites {
     private Invites() {}
 
     public static final Pattern ONION = Pattern.compile("(?i)\\b([a-z2-7]{56}\\.onion)\\b");
+    public static final Pattern I2P = Pattern.compile("(?i)\\bi2p\\s*[=:：]\\s*([A-Za-z0-9+/=\\-~]{300,2000})");
     public static final Pattern FPR = Pattern.compile("(?i)(?<![a-z2-7])([a-z2-7]{4}(?:-[a-z2-7]{4}){3}|[a-z2-7]{16})(?![a-z2-7])");
 
     public static String normalizeOnion(String s) {
@@ -57,10 +58,11 @@ public final class Invites {
 
     public static class Invite {
         public String onion = "";
+        public String i2p = "";
         public String fpr = "";
         public String name = "";
 
-        public boolean complete() { return !onion.isEmpty() && !fpr.isEmpty(); }
+        public boolean complete() { return (!onion.isEmpty() || !i2p.isEmpty()) && !fpr.isEmpty(); }
     }
 
     /**
@@ -76,6 +78,7 @@ public final class Invites {
             try {
                 JSONObject o = new JSONObject(s);
                 inv.onion = normalizeOnion(o.optString("onion", ""));
+                inv.i2p = I2pSam.sanitizeDestination(o.optString("i2p", ""));
                 String f = normalizeFpr(o.optString("fpr", o.optString("fingerprint", "")));
                 inv.fpr = f == null ? "" : f;
                 inv.name = sanitizeName(o.optString("name", ""), "");
@@ -87,8 +90,12 @@ public final class Invites {
         }
         Matcher mo = ONION.matcher(s);
         if (mo.find()) inv.onion = mo.group(1).toLowerCase(Locale.ROOT);
-        // Do not let the 56-character onion body be mistaken for a 16-character fingerprint.
+        Matcher mi = I2P.matcher(s);
+        if (mi.find()) inv.i2p = I2pSam.sanitizeDestination(mi.group(1));
+        // Do not let the 56-character onion body or the long I2P destination
+        // be mistaken for a fingerprint.
         String withoutOnion = ONION.matcher(s).replaceAll(" ");
+        withoutOnion = I2P.matcher(withoutOnion).replaceAll(" ");
         Matcher mf = FPR.matcher(withoutOnion);
         if (mf.find()) {
             String cand = normalizeFpr(mf.group(1));
@@ -105,15 +112,25 @@ public final class Invites {
     }
 
     public static String card(String onion, String fpr) {
+        return card(onion, fpr, "");
+    }
+
+    public static String card(String onion, String fpr, String i2p) {
         return "burrowin 名片\n"
                 + "onion=" + (onion == null ? "" : onion) + "\n"
+                + (i2p == null || i2p.isEmpty() ? "" : "i2p=" + i2p + "\n")
                 + "fpr=" + (fpr == null ? "" : fpr) + "\n"
                 + "用 burrowin 桌面版或 Burrow Android 添加我，可以一对一私聊。";
     }
 
     public static String groupInvite(String onion, String fpr, String hostName) {
+        return groupInvite(onion, fpr, "", hostName);
+    }
+
+    public static String groupInvite(String onion, String fpr, String i2p, String hostName) {
         return "burrowin 群组邀请\n"
                 + "onion=" + (onion == null ? "" : onion) + "\n"
+                + (i2p == null || i2p.isEmpty() ? "" : "i2p=" + i2p + "\n")
                 + "fpr=" + (fpr == null ? "" : fpr) + "\n"
                 + "host=" + (hostName == null ? "" : hostName) + "\n"
                 + "在 burrowin 桌面版「加入群组」或 Burrow Android 里粘贴本邀请即可。";
