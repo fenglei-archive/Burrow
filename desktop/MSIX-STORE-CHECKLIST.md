@@ -1,4 +1,4 @@
-# burrowin 0.1.0 — Microsoft Store / MSIX 上架差距清单
+# burrowin 0.2.2 — Microsoft Store / MSIX 上架差距清单
 
 > 当前状态：**未上架，也未生成 MSIX**。已有 Windows x64 自包含便携 zip（未签名，可直接解压运行）。
 > 本清单只列事实与步骤，不代替微软当前政策、法务或税务意见。
@@ -22,11 +22,11 @@
   - 注意 `jpackage` 不直接输出 MSIX；MSIX 仍需 MSIX Packaging Tool 或 Windows SDK 的 `MakeAppx.exe` 制作。
   - 应用代码需要能从自身目录找到 `tor/tor.exe`（`burrowin.jar` 同级的 `tor` 或 `jpackage` app 目录下的 `tor`）；当前 `BurrowCore` 已加入对该布局的探测，但未在 Windows 的 MSIX 容器里验证。
 - [ ] 准备 MSIX 清单 `Package.appxmanifest`：
-  - `Identity Name` = Partner Center 分配的包标识；`Publisher` = Partner Center 中的发布者名称；`Version="0.1.0.0"`；`ProcessorArchitecture="x64"`。
+  - `Identity Name` = Partner Center 分配的包标识；`Publisher` = Partner Center 中的发布者名称；`Version="0.2.2.0"`；`ProcessorArchitecture="x64"`。
   - `Application Executable="burrowin.exe"`、`EntryPoint="Windows.FullTrustApplication"`。
   - 全信任 Win32 应用需要 `rescap:Capability Name="runFullTrust"`（受限能力，提交时需在备注中说明原因：Swing 桌面 UI、本地 Tor 子进程、SOCKS5、本地身份文件）。
   - 图标/磁贴资源（PNG，多缩放尺寸）。
-- [ ] 制作 MSIX，做安装、启动、卸载、升级（版本号四段式，例如 0.1.0.0 → 0.1.1.0）测试。
+- [ ] 制作 MSIX，做安装、启动、卸载、升级（版本号四段式，例如 0.2.2.0 → 0.2.3.0）测试。
 - [ ] 通过 Windows App Certification Kit（WACK）本地测试；至少在一台干净的 Windows 10/11 x64 上验证。
 - [ ] 若使用 jpackage 的 exe/MSI 安装器而不是 MSIX：Microsoft Store 也接受 MSI/EXE 安装器（按当前政策）；需要按“MSI/EXE 应用”的要求提供安装包、卸载、静默安装参数、签名等。
 - [ ] 生成 `.msix` / `.msixbundle` / `.msixupload`（以 Partner Center 提交页面接受的格式为准）并上传。
@@ -38,7 +38,7 @@
 - [ ] 简短描述、完整描述（中文；可加英文）、功能列表、搜索关键词、支持语言、分类（社交/通信）。
 - [ ] 支持网站/邮箱 URL（用于 Store 列表和隐私政策）。
 - [ ] 公开可访问的隐私政策 URL（可用 `PRIVACY-POLICY.md` 为依据，由发布主体审阅并托管；需要补充联系邮箱/主体名称）。
-- [ ] 定价与可用市场（0.1.0 计划免费、全部市场？由发布者决定）。
+- [ ] 定价与可用市场（0.2.2 计划免费、全部市场？由发布者决定）。
 - [ ] 年龄分级问卷（IARC）、内容声明。
 - [ ] 加密/出口合规问卷：应用使用端到端加密与 Tor；按 Partner Center 问卷如实填写。
 - [ ] 应用许可证/EULA（当前仓库无项目 LICENSE；需发布者补充）。
@@ -61,7 +61,7 @@
 
 ## 二、当前仓库已有的材料
 
-- 自包含 Windows x64 zip：`dist/burrowin-v0.1.0-win64.zip`（JRE、Tor、jar、启动脚本、README、发布说明、隐私说明、第三方声明）。
+- 自包含 Windows x64 zip：`dist/burrowin-v0.2.2-win64.zip`（JRE、Tor、jar、启动脚本、README、发布说明、隐私说明、第三方声明）。
 - 隐私说明草稿：`packaging/windows/PRIVACY-POLICY.md`。
 - 第三方声明：`packaging/windows/THIRD-PARTY-NOTICES.txt`。
 - 发布说明：`packaging/windows/RELEASE-NOTES.md`。
