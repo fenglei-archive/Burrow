@@ -1,3 +1,7 @@
+## Burrow v11 alpha.23（11.0.0-alpha.23，预发布）
+
+Burrow v11 alpha.23：设置新增只读“本地数据库自检”，展示 schema 与 sessions/conversations/events/outbox 等计数及 all_messages 视图状态。多群并发、多副本真实网络接入和正式版测试仍未完成。
+
 ## Burrow v11 alpha.22（11.0.0-alpha.22，预发布）
 
 Burrow v11 alpha.22：group_role.json 缺失时从会话注册表恢复活动会话；每个会话持久化 useBridge 并在切换时沿用。多群并发和同步运行时接入仍未完成。
