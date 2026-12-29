@@ -1,3 +1,7 @@
+## Burrow v11 alpha.4（11.0.0-alpha.4，预发布）
+
+Burrow v11 alpha.4：内置 I2P 排障版。I2P 状态显示内置路由的真实失败原因（初始化/启动错误或超时）；设置说明页显示内置路由状态；i2pd 配置更接近官方默认并补充 addressbook。VPN 不是本地 SAM 启动的必要条件。
+
 ## Burrow v11 alpha.3（11.0.0-alpha.3，预发布）
 
 Burrow v11 alpha.3：开始内置 I2P。APK 打包官方 i2pd 3.0.0 的 libi2pd.so（arm64-v8a）、配置和 reseed 证书；新增独立 :i2p 进程前台服务，通过 JNI 启动 i2pd 并监听本机 SAM 127.0.0.1:7656。I2P 开关会自动启动内置路由；外部 SAM 存在时优先使用外部；关闭开关会停止内置路由。用户不再需要另装 i2pd。群聊仍走 Tor。
