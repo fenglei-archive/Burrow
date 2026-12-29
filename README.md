@@ -11,7 +11,7 @@
 
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
-| Android | Burrow | 10.0.18 | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v10.0.18/Burrow-v10.0.18.apk) |
+| Android | Burrow | 10.0.19 | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v10.0.19/Burrow-v10.0.19.apk) |
 | Windows 10/11 x64 | burrowin | 0.1.0 | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.1.0/burrowin-v0.1.0-win64.zip) |
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。
