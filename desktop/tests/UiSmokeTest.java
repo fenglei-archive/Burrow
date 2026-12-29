@@ -1,0 +1,66 @@
+import org.securechat.desktop.core.Invites;
+import org.securechat.desktop.core.Models.Message;
+import org.securechat.desktop.ui.Theme;
+import org.securechat.desktop.ui.Ui;
+
+import javax.swing.JLabel;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+
+/** Headless component smoke test: theme, HTML bubbles, avatars, invite parsing. */
+public class UiSmokeTest {
+    static int checks = 0;
+
+    static void check(boolean cond, String label) {
+        if (!cond) throw new AssertionError("CHECK FAILED: " + label);
+        checks++;
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (boolean dark : new boolean[]{false, true}) {
+            Theme.install(dark);
+            check(Theme.base != null && Theme.accent != null, "theme install " + dark);
+            check(Theme.appIcon(64).getIconWidth() == 64, "app icon size");
+            check(Theme.avatar("小安", "abcd-1234", 42).getIconWidth() == 42, "avatar size");
+
+            Message m = new Message();
+            m.dir = "in";
+            m.from = "小安";
+            m.text = "你好 <b>不是标签</b> & 换行\n第二行 " + "长文本 ".repeat(40);
+            m.ts = System.currentTimeMillis();
+            Ui.BubblePanel bubble = new Ui.BubblePanel(m, false, true, "小安");
+            bubble.setSize(bubble.getPreferredSize());
+            check(bubble.getWidth() > 40 && bubble.getHeight() > 30, "bubble has size " + dark);
+
+            BufferedImage img = new BufferedImage(bubble.getWidth(), bubble.getHeight(), BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            bubble.paint(g);
+            g.dispose();
+            int painted = 0;
+            for (int y = 0; y < img.getHeight(); y++) {
+                for (int x = 0; x < img.getWidth(); x++) {
+                    if (img.getRGB(x, y) != 0) painted++;
+                }
+            }
+            check(painted > 500, "bubble paints pixels " + dark + " (" + painted + ")");
+
+            JLabel sys = Ui.systemLabel("小安 加入群组");
+            check(sys.getText().contains("小安"), "system label");
+            check(Ui.dateDivider(System.currentTimeMillis()).equals("今天"), "date divider");
+            check(Ui.ellipsis("abcdefghijk", 5).equals("abcd…"), "ellipsis");
+        }
+
+        String onion = "a".repeat(56) + ".onion";
+        String card = Invites.card(onion, "abcd-efgh-ijkl-mnop");
+        check(card.startsWith("burrowin 名片"), "card product name");
+        Invites.Invite inv = Invites.parse(card);
+        check(inv.onion.equals(onion) && inv.fpr.equals("abcd-efgh-ijkl-mnop"), "card parse");
+        Invites.Invite json = Invites.parse("{\"onion\":\"" + onion + "\",\"fpr\":\"abcdefghijklmnop\",\"name\":\"朋友\"}");
+        check(json.complete() && json.fpr.equals("abcd-efgh-ijkl-mnop") && json.name.equals("朋友"), "json invite parse");
+        Invites.Invite bad = Invites.parse("no invite here");
+        check(!bad.complete(), "bad invite incomplete");
+        check(Invites.sanitizeName("  a\nb\t" + "长".repeat(50), "x").length() <= 24, "name length limit");
+        System.out.println("UI SMOKE TESTS OK: " + checks);
+    }
+}

@@ -1,0 +1,41 @@
+# 构建产物
+build/
+dist/
+*.apk
+*.aab
+*.class
+*.dex
+*.jar
+*.zip
+*.log
+
+# Android/桌面第三方二进制和本地 SDK
+sdk/
+sdk-dl/
+tor-aar/
+tor-src/
+libs/
+windows-runtime/
+android/libs/
+android/sdk/
+android/sdk-dl/
+android/tor-aar/
+android/tor-src/
+desktop/libs/
+desktop/windows-runtime/
+desktop/build/
+desktop/dist/
+
+# 签名和密钥材料
+*.keystore
+*.jks
+*.p12
+update_signing_key
+github_token
+
+# 本地环境
+local.properties
+.gradle/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,43 @@
+burrowin 0.1.0 — 第三方组件声明
+================================
+
+burrowin 桌面端自身代码的许可证：仓库当前未提供项目 LICENSE 文件；在发布者补充正式许可证之前，
+请勿把本包视为已完成开源/商业许可合规。以下为随包第三方组件的已知信息，发布前应由发布主体复核。
+
+1. Eclipse Temurin JRE 17.0.21.1+2 (Windows x64)
+   - 文件：jre/
+   - 来源：https://adoptium.net/ / https://github.com/adoptium/temurin17-binaries
+   - 许可证：GNU General Public License version 2 with the Classpath Exception (GPLv2+CE)
+   - 随附声明：jre/legal/ 目录包含各模块的许可证正文与通知文件。
+   - 修改：未修改；按官方 zip 原样重新打包。
+
+2. Tor Expert Bundle 16.0.4 (Windows x86_64)
+   - 文件：tor/（tor.exe、tor-gencert.exe、pluggable_transports/、geoip、geoip6、docs/ 等）
+   - 来源：https://www.torproject.org/download/tor/ （tor-expert-bundle-windows-x86_64-16.0.4.tar.gz）
+   - 许可证：Tor 本身为 BSD 3-Clause；包内还包含 OpenSSL、libevent、zlib、lyrebird、conjure 等组件，
+     各自许可证与通知随官方 bundle 提供（见 tor/docs/ 以及 Tor Project 的 LICENSE / 源码包）。
+   - 修改：未修改二进制；为便于集成，仅把 bundle 内的 geoip/geoip6/docs 展平到 tor/ 目录。
+   - 说明：pluggable transports 仅作为可选的桥接工具随包提供，默认未启用。
+
+3. BouncyCastle bcprov-jdk18on 1.78.1
+   - 文件：libs/bcprov-jdk18on-1.78.1.jar
+   - 来源：https://www.bouncycastle.org/ / Maven Central
+   - 许可证：Bouncy Castle License（MIT 风格，见 jar 内 META-INF/LICENSE.html 与公告）。
+   - 用途：X25519、Ed25519、ChaCha20-Poly1305 轻量级 API。
+
+4. FlatLaf 3.5.4
+   - 文件：libs/flatlaf-3.5.4.jar
+   - 来源：https://www.formdev.com/flatlaf/
+   - 许可证：Apache License 2.0。
+   - 用途：Swing 现代外观（浅色/深色）。
+
+5. org.json 20240303
+   - 文件：libs/json-20240303.jar
+   - 来源：https://github.com/stleary/JSON-java
+   - 许可证：JSON License（"The Software shall be used for Good, not Evil."）。
+   - 用途：JSON 编解码；与 Android 密码学内核使用的版本一致。
+
+6. OpenJDK 17
+   - 通过 Eclipse Temurin JRE 提供；许可证信息见 jre/legal/。
+
+打包完整性校验值见发行目录的 SHA256SUMS-0.1.0.txt。
