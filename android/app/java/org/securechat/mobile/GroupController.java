@@ -288,9 +288,23 @@ public class GroupController {
         }
     }
 
+    private static class DmLink {
+        final String peerId;
+        final Peer peer;
+        volatile long lastUsed;
+
+        DmLink(String peerId, Peer peer) {
+            this.peerId = peerId;
+            this.peer = peer;
+            this.lastUsed = System.currentTimeMillis();
+        }
+    }
+
     private static final int ONION_PORT = 9000;
     private static final int INBOX_PORT = 9001;
     private static final int SYNC_PORT = 9002;
+    private static final int DM_CONNECT_TIMEOUT_MS = 15000;
+    private static final int DM_LINK_IDLE_SECONDS = 300;
     private static final int TOR_TIMEOUT_SECONDS = 420;
     private static final int MAX_HISTORY = 300;
 
@@ -332,6 +346,10 @@ public class GroupController {
     private int torTransportPort = -1;
     private final List<Peer> peers = new ArrayList<>();
     private final List<OutboxEntry> outbox = new ArrayList<>();
+    private final Object outboxWake = new Object();
+    private final Map<String, DmLink> dmLinks = new LinkedHashMap<>();
+    private final Map<String, Long> outboxWorkers = new LinkedHashMap<>();
+    private final List<Peer> inboxDmPeers = new ArrayList<>();
 
     private String status = "idle";
     private String mode; // host / join
@@ -598,6 +616,9 @@ public class GroupController {
                 if (myId != null && !myId.isEmpty() && !myAvatarSpec.isEmpty()) {
                     memberAvatars.put(myId, myAvatarSpec);
                 }
+                if (myId != null && !myId.isEmpty() && !myI2pDest.isEmpty()) {
+                    memberI2p.put(myId, myI2pDest);
+                }
                 if (members.containsKey(myId) && myName != null && !myName.isEmpty()) {
                     members.put(myId, myName);
                 }
@@ -610,6 +631,7 @@ public class GroupController {
                         js.put("kind", "profile");
                         js.put("name", myName == null ? "" : myName);
                         js.put("avatar", myAvatarSpec == null ? "" : myAvatarSpec);
+                        js.put("i2p", myI2pDest == null ? "" : myI2pDest);
                         payload = js.toString();
                     } catch (Exception ignored) {}
                 }
@@ -729,7 +751,8 @@ public class GroupController {
     /** 标记某个会话（"" 为群聊，否则为对方指纹）收到的消息为已读，并持久化。 */
     public void markRead(String peerIdOrEmpty) {
         synchronized (lock) {
-            List<Message> list = (peerIdOrEmpty == null || peerIdOrEmpty.isEmpty())
+            boolean isGroup = peerIdOrEmpty == null || peerIdOrEmpty.isEmpty();
+            List<Message> list = isGroup
                     ? messages : dmMessages.get(peerIdOrEmpty);
             boolean changed = false;
             if (list != null) {
@@ -741,11 +764,42 @@ public class GroupController {
                 }
             }
             if (!changed) return;
-            if (peerIdOrEmpty == null || peerIdOrEmpty.isEmpty()) {
+            if (isGroup) {
+                Set<String> readIds = new HashSet<>();
+                for (Message m : messages) {
+                    if ("in".equals(m.dir) && m.read) readIds.add(m.id);
+                }
+                for (Entry e : history) {
+                    if (e.id != null && readIds.contains(e.id)) e.read = true;
+                }
+            }
+            persistReadStateLocked(isGroup, peerIdOrEmpty);
+            if (isGroup) {
                 if ("host".equals(mode)) saveHostState();
             } else {
                 saveLocalDmsLocked();
             }
+        }
+    }
+
+    /** 已读状态必须写回 SQLCipher；否则重启后会从旧 read_flag 重新变成未读。 */
+    private void persistReadStateLocked(boolean group, String peerId) {
+        try {
+            String key = group ? "group:" + (inviteFpr == null ? "" : inviteFpr)
+                    : (peerId == null ? "" : peerId);
+            if (key.isEmpty() || "group:".equals(key)) return;
+            if (coreDb == null) coreDb = new CommunityDatabase(app);
+            SQLiteDatabase db = coreDb.getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("read_flag", 1);
+            String where = "conversation_type=? AND conversation_key=? "
+                    + "AND direction='in' AND read_flag<>1";
+            String[] args = new String[]{group ? "group" : "dm", key};
+            db.update("live_messages", cv, where, args);
+            // 旧迁移消息也在 all_messages 视图中，重启时消费同一份 read_flag。
+            db.update("legacy_messages", cv, where, args);
+        } catch (Throwable e) {
+            Diag.log(app, "persist read state: " + e);
         }
     }
 
@@ -763,6 +817,17 @@ public class GroupController {
             for (List<Message> list : dmMessages.values()) n += unreadCountLocked(list);
             return n;
         }
+    }
+
+    /** 供消息气泡显示“发送中”；收到 ack 后会从 outbox 移除。 */
+    public boolean isOutboxPending(String messageId) {
+        if (messageId == null || messageId.isEmpty()) return false;
+        synchronized (lock) {
+            for (OutboxEntry o : outbox) {
+                if (messageId.equals(o.id)) return true;
+            }
+        }
+        return false;
     }
 
     public void openGroupChat() {
@@ -1177,7 +1242,7 @@ public class GroupController {
             registerActiveSession("solo", "solo:" + myId, "个人私聊节点",
                     "", selfOnion, myId);
             startBackgroundReplicaSyncLoop();
-            startAuxThreads(store);
+            startAuxThreads(store, epoch);
             Diag.log(app, "solo node ready " + selfOnion);
             postChanged();
             while (!stopRequested) {
@@ -1369,11 +1434,14 @@ public class GroupController {
         // 让旧 worker 的延迟清理失效，避免它把刚启动的新会话 Tor 服务拆掉。
         runEpoch.incrementAndGet();
         synchronized (lock) { stopRequested = true; }
+        synchronized (outboxWake) { outboxWake.notifyAll(); }
         Peer cp;
         ServerSocket ss;
         ServerSocket inbox;
         Thread w;
         List<Peer> plist;
+        List<DmLink> links;
+        List<Peer> inboxPeers;
         I2pSam ip;
         synchronized (lock) {
             cp = clientPeer;
@@ -1385,6 +1453,10 @@ public class GroupController {
             w = worker;
             plist = new ArrayList<>(peers);
             peers.clear();
+            links = new ArrayList<>(dmLinks.values());
+            dmLinks.clear();
+            inboxPeers = new ArrayList<>(inboxDmPeers);
+            inboxDmPeers.clear();
             ip = i2pClient;
             i2pClient = null;
             i2pGeneration++;
@@ -1399,6 +1471,8 @@ public class GroupController {
         closeQuietly(inbox);
         if (ip != null) ip.close();
         for (Peer p : plist) p.close();
+        for (DmLink link : links) link.peer.close();
+        for (Peer p : inboxPeers) p.close();
         CountDownLatch latch = torLatch;
         if (latch != null) latch.countDown();
         stopSyncListener();
@@ -1453,7 +1527,7 @@ public class GroupController {
             registerActiveSession("host", "group:" + hostFpr, "我的群聊",
                     "group:" + hostFpr, onion, hostFpr);
             startBackgroundReplicaSyncLoop();
-            startAuxThreads(store);
+            startAuxThreads(store, epoch);
             Diag.log(app, "group host ready " + onion);
             postChanged();
 
@@ -1561,6 +1635,7 @@ public class GroupController {
         if ("join".equals(kind)) {
             String given = js.optString("name", "");
             String joinerOnion = js.optString("onion", "");
+            String joinerI2p = I2pSam.sanitizeDestination(js.optString("i2p", ""));
             boolean hasAvatarField = js.has("avatar");
             String joinerAvatar = sanitizeAvatarSpec(js.optString("avatar", ""));
             synchronized (lock) {
@@ -1570,6 +1645,7 @@ public class GroupController {
                 if (assigned.isEmpty()) assigned = "成员-" + shortId(p.id);
                 members.put(p.id, assigned);
                 if (!joinerOnion.isEmpty()) memberOnions.put(p.id, joinerOnion);
+                if (!joinerI2p.isEmpty()) memberI2p.put(p.id, joinerI2p);
                 if (hasAvatarField) {
                     if (!joinerAvatar.isEmpty()) memberAvatars.put(p.id, joinerAvatar);
                     else memberAvatars.remove(p.id);
@@ -1604,6 +1680,7 @@ public class GroupController {
             if (p.name == null) return;
             boolean hasAvatar = js.has("avatar");
             String avatar = sanitizeAvatarSpec(js.optString("avatar", ""));
+            String profileI2p = I2pSam.sanitizeDestination(js.optString("i2p", ""));
             synchronized (lock) {
                 if (js.has("name")) {
                     String nm = sanitizeName(js.optString("name", ""), shortId(p.id));
@@ -1616,6 +1693,7 @@ public class GroupController {
                     if (!avatar.isEmpty()) memberAvatars.put(p.id, avatar);
                     else memberAvatars.remove(p.id);
                 }
+                if (!profileI2p.isEmpty()) memberI2p.put(p.id, profileI2p);
             }
             broadcastRoster();
             saveHostState();
@@ -1663,32 +1741,44 @@ public class GroupController {
         String text = js.optString("text", "");
         if (target.isEmpty() || text.isEmpty() || target.equals(p.id)) return;
         if (!members.containsKey(target)) return;
-        long ts = System.currentTimeMillis();
+        long ts = js.optLong("ts", System.currentTimeMillis());
+        String msgId = js.optString("id", "");
+        if (msgId == null || msgId.isEmpty()) msgId = newId();
         DmEntry d = new DmEntry(p.name, p.id, target, text, ts);
         String nTitle = null;
+        boolean addedHostDm = false;
         synchronized (lock) {
             dms.add(d);
             trimDmsLocked();
             if (target.equals(myId)) {
-                addDmMessageLocked(p.id, "in", p.id, p.name, text, ts, newId(), false);
+                addedHostDm = addDmMessageLocked(p.id, "in", p.id, p.name, text, ts,
+                        msgId, false);
                 saveLocalDmsLocked();
                 String nm = members.get(p.id);
                 nTitle = (nm == null || nm.isEmpty()) ? p.name : nm;
             }
         }
         saveHostState();
-        if (nTitle != null) notifyIncoming(p.id, nTitle, text, ts);
+        if (nTitle != null && addedHostDm) notifyIncoming(p.id, nTitle, text, ts);
         if (!target.equals(myId)) {
+            String fromOnion;
+            String fromI2p;
+            synchronized (lock) {
+                fromOnion = memberOnions.get(p.id);
+                fromI2p = memberI2p.get(p.id);
+            }
             JSONObject out = new JSONObject();
             try {
                 out.put("sc", 1);
                 out.put("kind", "dm");
                 out.put("from", p.name);
                 out.put("fromId", p.id);
+                out.put("fromOnion", fromOnion == null ? "" : fromOnion);
+                out.put("fromI2p", fromI2p == null ? "" : fromI2p);
                 out.put("to", target);
                 out.put("text", text);
                 out.put("ts", ts);
-                out.put("id", newId());
+                out.put("id", msgId);
             } catch (Exception ignored) {}
             sendToMember(target, out.toString());
         }
@@ -1703,6 +1793,7 @@ public class GroupController {
             messages.clear();
             dms.clear();
             memberOnions.clear();
+            memberI2p.clear();
             memberAvatars.clear();
             groupKeyB64 = unprotectGroupKey(o == null ? "" : o.optString("groupKey", ""));
             if (o != null) {
@@ -1714,6 +1805,8 @@ public class GroupController {
                             members.put(m.optString("id"), m.optString("name"));
                             String on = m.optString("onion", "");
                             if (!on.isEmpty()) memberOnions.put(m.optString("id"), on);
+                            String i2p = I2pSam.sanitizeDestination(m.optString("i2p", ""));
+                            if (!i2p.isEmpty()) memberI2p.put(m.optString("id"), i2p);
                             String av = sanitizeAvatarSpec(m.optString("avatar", ""));
                             if (!av.isEmpty()) memberAvatars.put(m.optString("id"), av);
                         }
@@ -1797,7 +1890,7 @@ public class GroupController {
             waitTorReady();
             String selfOnion = readOnionHostname();
             synchronized (lock) { myOnion = selfOnion; }
-            startAuxThreads(store);
+            startAuxThreads(store, epoch);
             startReplicaSyncLoop(expectFpr);
             startBackgroundReplicaSyncLoop();
             Diag.log(app, "join tor ready");
@@ -2259,7 +2352,7 @@ public class GroupController {
         while (!stopRequested) {
             try {
                 return getTorTransport().dial(
-                        new Endpoint("tor", onion, ONION_PORT, 100, 0), 30000);
+                        new Endpoint("tor", onion, ONION_PORT, 100, 0), DM_CONNECT_TIMEOUT_MS);
             } catch (IOException e) {
                 last = e;
                 if (maxMillis > 0 && System.currentTimeMillis() > deadline) break;
@@ -2308,6 +2401,7 @@ public class GroupController {
         join.put("kind", "join");
         join.put("name", name);
         join.put("onion", selfOnion == null ? "" : selfOnion);
+        join.put("i2p", myI2pDest == null ? "" : myI2pDest);
         join.put("avatar", myAvatarSpec == null ? "" : myAvatarSpec);
         p.sendText(join.toString());
         return p;
@@ -2361,6 +2455,7 @@ public class GroupController {
                 if (!you.isEmpty()) myId = you;
                 members.clear();
                 memberOnions.clear();
+                memberI2p.clear();
                 memberAvatars.clear();
                 JSONArray ms = finalJs.optJSONArray("members");
                 if (ms != null) {
@@ -2370,6 +2465,8 @@ public class GroupController {
                             members.put(m.optString("id"), m.optString("name"));
                             String on = m.optString("onion", "");
                             if (!on.isEmpty()) memberOnions.put(m.optString("id"), on);
+                            String i2p = I2pSam.sanitizeDestination(m.optString("i2p", ""));
+                            if (!i2p.isEmpty()) memberI2p.put(m.optString("id"), i2p);
                             String av = sanitizeAvatarSpec(m.optString("avatar", ""));
                             if (!av.isEmpty()) memberAvatars.put(m.optString("id"), av);
                         }
@@ -2391,6 +2488,9 @@ public class GroupController {
                 String hostI2p = I2pSam.sanitizeDestination(finalJs.optString("hostI2p", ""));
                 if (!hostI2p.isEmpty()) {
                     inviteI2p = hostI2p;
+                    if (inviteFpr != null && !inviteFpr.isEmpty()) {
+                        memberI2p.put(inviteFpr, hostI2p);
+                    }
                     saveRole("join", myName, sessionUseBridge, inviteOnion, inviteFpr);
                 }
                 replicaPeerOnions.clear();
@@ -2455,6 +2555,7 @@ public class GroupController {
             synchronized (lock) {
                 members.clear();
                 memberOnions.clear();
+                memberI2p.clear();
                 memberAvatars.clear();
                 if (ms != null) {
                     for (int i = 0; i < ms.length(); i++) {
@@ -2463,6 +2564,8 @@ public class GroupController {
                             members.put(m.optString("id"), m.optString("name"));
                             String on = m.optString("onion", "");
                             if (!on.isEmpty()) memberOnions.put(m.optString("id"), on);
+                            String i2p = I2pSam.sanitizeDestination(m.optString("i2p", ""));
+                            if (!i2p.isEmpty()) memberI2p.put(m.optString("id"), i2p);
                             String av = sanitizeAvatarSpec(m.optString("avatar", ""));
                             if (!av.isEmpty()) memberAvatars.put(m.optString("id"), av);
                         }
@@ -2500,6 +2603,8 @@ public class GroupController {
             String fromId = js.optString("fromId", "");
             String toId = js.optString("to", "");
             String text = js.optString("text", "");
+            String fromOnion = js.optString("fromOnion", "");
+            String fromI2p = I2pSam.sanitizeDestination(js.optString("fromI2p", ""));
             if (text.isEmpty()) return;
             String peer;
             String dir;
@@ -2513,11 +2618,22 @@ public class GroupController {
                 return;
             }
             String nTitle = null;
+            boolean addedDm;
             final long msgTs = js.optLong("ts", System.currentTimeMillis());
             synchronized (lock) {
-                String id = js.optString("id", null);
-                addDmMessageLocked(peer, dir, fromId, from, text, msgTs, id, "out".equals(dir));
                 if ("in".equals(dir)) {
+                    if (members.containsKey(peer)) {
+                        if (!fromOnion.isEmpty()) memberOnions.put(peer, fromOnion);
+                        if (!fromI2p.isEmpty()) memberI2p.put(peer, fromI2p);
+                    } else if (extraContacts.containsKey(peer)) {
+                        if (!fromOnion.isEmpty()) extraContactOnions.put(peer, fromOnion);
+                        if (!fromI2p.isEmpty()) extraContactI2p.put(peer, fromI2p);
+                    }
+                }
+                String id = js.optString("id", null);
+                addedDm = addDmMessageLocked(peer, dir, fromId, from, text, msgTs, id,
+                        "out".equals(dir));
+                if ("in".equals(dir) && addedDm) {
                     String nm = personNameLocked(peer);
                     nTitle = (nm == null || nm.isEmpty()) ? from : nm;
                 }
@@ -2591,12 +2707,12 @@ public class GroupController {
             } else {
                 final String target = active;
                 synchronized (lock) {
-                    addDmMessageLocked(target, "out", hostId, hostName, text, ts, newId(), true);
-                    enqueueOutboxLocked(new OutboxEntry(target, text, ts));
+                    OutboxEntry oe = new OutboxEntry(target, text, ts);
+                    addDmMessageLocked(target, "out", hostId, hostName, text, ts, oe.id, true);
+                    enqueueOutboxLocked(oe);
                     saveLocalDmsLocked();
                 }
                 postChanged();
-                new Thread(() -> deliverDirect(target, text, ts), "sc-dm-send").start();
             }
             return null;
         }
@@ -2607,12 +2723,12 @@ public class GroupController {
             synchronized (lock) {
                 if (!isKnownPersonLocked(target) || target.equals(myId)) return "联系人不存在";
                 if (!hasDmAddressLocked(target)) return "该联系人没有可用的私聊地址";
-                addDmMessageLocked(target, "out", myId, myName, text, ts, newId(), true);
-                enqueueOutboxLocked(new OutboxEntry(target, text, ts));
+                OutboxEntry oe = new OutboxEntry(target, text, ts);
+                addDmMessageLocked(target, "out", myId, myName, text, ts, oe.id, true);
+                enqueueOutboxLocked(oe);
                 saveLocalDmsLocked();
             }
             postChanged();
-            new Thread(() -> deliverDirect(target, text, ts), "sc-dm-send").start();
             return null;
         }
         final Peer p;
@@ -2629,12 +2745,12 @@ public class GroupController {
                 if (!hasDmAddressLocked(target)) {
                     return "对方没有可用的私聊地址";
                 }
-                addDmMessageLocked(target, "out", myId, myName, text, ts, newId(), true);
-                enqueueOutboxLocked(new OutboxEntry(target, text, ts));
+                OutboxEntry oe = new OutboxEntry(target, text, ts);
+                addDmMessageLocked(target, "out", myId, myName, text, ts, oe.id, true);
+                enqueueOutboxLocked(oe);
                 saveLocalDmsLocked();
             }
             postChanged();
-            new Thread(() -> deliverDirect(target, text, ts), "sc-dm-send").start();
             return null;
         }
         final String payload;
@@ -2726,6 +2842,9 @@ public class GroupController {
                 m.put("name", e.getValue());
                 String onion = memberOnions.get(e.getKey());
                 m.put("onion", onion == null ? "" : onion);
+                String i2p = e.getKey().equals(myId) && !myI2pDest.isEmpty()
+                        ? myI2pDest : memberI2p.get(e.getKey());
+                m.put("i2p", i2p == null ? "" : i2p);
                 String avatar = e.getKey().equals(myId) && myAvatarSpec != null && !myAvatarSpec.isEmpty()
                         ? myAvatarSpec : memberAvatars.get(e.getKey());
                 m.put("avatar", avatar == null ? "" : avatar);
@@ -2786,28 +2905,41 @@ public class GroupController {
         return arr;
     }
 
-    private void addDmMessageLocked(String peerId, String dir, String from, String text) {
-        addDmMessageLocked(peerId, dir, "", from, text,
+    private boolean addDmMessageLocked(String peerId, String dir, String from, String text) {
+        return addDmMessageLocked(peerId, dir, "", from, text,
                 System.currentTimeMillis(), newId(), !"in".equals(dir));
     }
 
-    private void addDmMessageLocked(String peerId, String dir, String fromId, String from,
-                                    String text, long ts, String id, boolean read) {
-        addDmMessageLocked(peerId, dir, fromId, from, text, ts, id, read, true);
+    private boolean addDmMessageLocked(String peerId, String dir, String fromId, String from,
+                                       String text, long ts, String id, boolean read) {
+        return addDmMessageLocked(peerId, dir, fromId, from, text, ts, id, read, true);
     }
 
-    private void addDmMessageLocked(String peerId, String dir, String fromId, String from,
-                                    String text, long ts, String id, boolean read,
-                                    boolean recordLive) {
+    private boolean addDmMessageLocked(String peerId, String dir, String fromId, String from,
+                                       String text, long ts, String id, boolean read,
+                                       boolean recordLive) {
         List<Message> list = dmMessages.get(peerId);
         if (list == null) {
             list = new ArrayList<>();
             dmMessages.put(peerId, list);
         }
+        if (id != null && !id.isEmpty()) {
+            for (Message existing : list) {
+                if (id.equals(existing.id)) return false;
+            }
+        }
+        // 旧版本在 ack 丢失重试时可能给同一条消息生成过不同 id；按
+        // 同一发送者/方向/时间/正文识别为同一条，既清理历史重复也阻止重复通知。
+        for (Message existing : list) {
+            if ("in".equals(dir) && existing.ts == ts && existing.dir.equals(dir)
+                    && existing.fromId.equals(fromId)
+                    && existing.text.equals(text)) return false;
+        }
         Message msg = new Message(dir, from, fromId, text, ts, id, read);
         list.add(msg);
         if (list.size() > 400) list.remove(0);
         if (recordLive) recordLiveDmLocked(peerId, msg);
+        return true;
     }
 
     /** 把当前私聊消息镜像进新的社区数据库，供本地会话库和后续多会话读写使用。 */
@@ -3258,10 +3390,10 @@ public class GroupController {
         throw new Exception("未找到洋葱地址（隐藏服务未就绪）");
     }
 
-    private void startAuxThreads(PreKeyStore store) {
+    private void startAuxThreads(PreKeyStore store, long epoch) {
         activeStore = store;
-        new Thread(() -> inboxLoop(store), "sc-inbox").start();
-        new Thread(this::outboxLoop, "sc-outbox").start();
+        new Thread(() -> inboxLoop(store, epoch), "sc-inbox").start();
+        new Thread(() -> outboxLoop(epoch), "sc-outbox").start();
         new Thread(() -> startI2pInbox(store), "sc-i2p").start();
     }
 
@@ -3291,6 +3423,25 @@ public class GroupController {
         if (ip != null) ip.close();
         I2pRouterService.stop(app);
         postChanged();
+    }
+
+    /** 节点运行时重启 I2P：关闭当前会话和内置路由，再重新创建收件箱会话。 */
+    public void restartI2pIfRunning() {
+        if (!Prefs.i2pEnabled(app)) return;
+        final PreKeyStore store;
+        synchronized (lock) {
+            if ("idle".equals(status)) return;
+            store = activeStore;
+        }
+        disableI2pIfRunning();
+        if (store == null) return;
+        new Thread(() -> {
+            try {
+                // 给 I2pRouterService 的 STOP 命令留出退出时间，避免复用正在停止的路由。
+                Thread.sleep(500L);
+            } catch (InterruptedException ignored) {}
+            startI2pInbox(store);
+        }, "sc-i2p-restart").start();
     }
 
     /** v11 alpha：在 Tor 之外并行启动 I2P SAM 私聊收件箱；不可用时只记录状态，不影响 Tor。 */
@@ -3415,6 +3566,8 @@ public class GroupController {
                 i2pStatus = "I2P 已连接";
             }
             postChanged();
+            // I2P 就绪后把本机地址同步到当前群名册/资料，供成员互通私聊。
+            publishMyProfile();
             while (!stopRequested && gen == i2pGeneration) {
                 Socket s;
                 try {
@@ -3474,12 +3627,12 @@ public class GroupController {
         }
     }
 
-    private void inboxLoop(PreKeyStore store) {
+    private void inboxLoop(PreKeyStore store, long epoch) {
         ServerSocket srv = inboxSock;
         if (srv == null) return;
         try {
             srv.setSoTimeout(500);
-            while (!stopRequested) {
+            while (!stopRequested && runEpoch.get() == epoch) {
                 Socket s;
                 try {
                     s = srv.accept();
@@ -3513,12 +3666,14 @@ public class GroupController {
             JSONObject initMsg = new JSONObject(line);
             byte[][] ik = Identity.parsePublic(initMsg.getJSONObject("identity"));
             String senderId = Primitives.fingerprint(ik[1]);
+            p.id = senderId;
             Session.AcceptResult ar;
             synchronized (store) {
                 ar = Session.acceptInit(store, initMsg);
                 while (store.opks.size() < PreKeyStore.OPK_POOL) store.newOpk();
                 ProfileStore.savePreKeys(profileDir, store);
             }
+            p.session = ar.session;
             String plain = new String(ar.firstPlaintext, StandardCharsets.UTF_8);
             JSONObject js = parseInner(plain);
             if (js != null && "join".equals(js.optString("kind"))) {
@@ -3561,67 +3716,47 @@ public class GroupController {
                 }
             }
             if (js != null && "dm".equals(js.optString("kind"))) {
-                String from = js.optString("from", "");
-                String fromOnion = js.optString("fromOnion", "");
-                String fromAvatar = sanitizeAvatarSpec(js.optString("fromAvatar", ""));
-                String fromI2p = I2pSam.sanitizeDestination(js.optString("fromI2p", ""));
-                String text = js.optString("text", "");
-                final long msgTs = js.optLong("ts", System.currentTimeMillis());
-                if (!text.isEmpty()) {
-                    String nTitle;
-                    String md;
-                    synchronized (lock) {
-                        md = mode;
-                        String displayName;
-                        if ("solo".equals(md)) {
-                            if (!members.containsKey(senderId)) {
-                                String nm = sanitizeName(from, shortId(senderId));
-                                members.put(senderId, nm);
-                                addSystemLocked(nm + " 通过私聊联系了你");
-                            }
-                            if (!fromOnion.isEmpty()) memberOnions.put(senderId, fromOnion);
-                            if (!fromAvatar.isEmpty()) memberAvatars.put(senderId, fromAvatar);
-                            if (!fromI2p.isEmpty()) memberI2p.put(senderId, fromI2p);
-                            displayName = members.get(senderId);
-                            rebuildRosterLocked();
-                            saveContactsLocked();
-                        } else if ("host".equals(md) || "join".equals(md)) {
-                            if (members.containsKey(senderId)) {
-                                // 群成员：只补充他的私聊地址，不改群名册
-                                if (!fromOnion.isEmpty()) memberOnions.put(senderId, fromOnion);
-                                if (!fromAvatar.isEmpty()) memberAvatars.put(senderId, fromAvatar);
-                                if (!fromI2p.isEmpty()) memberI2p.put(senderId, fromI2p);
-                                displayName = members.get(senderId);
-                            } else {
-                                // 独立私聊联系人：放在单独映射里，绝不进入群成员/群名册
-                                String nm = extraContacts.get(senderId);
-                                if (nm == null || nm.isEmpty()) {
-                                    nm = sanitizeName(from, shortId(senderId));
-                                }
-                                extraContacts.put(senderId, nm);
-                                if (!fromOnion.isEmpty()) extraContactOnions.put(senderId, fromOnion);
-                                if (!fromAvatar.isEmpty()) extraContactAvatars.put(senderId, fromAvatar);
-                                if (!fromI2p.isEmpty()) extraContactI2p.put(senderId, fromI2p);
-                                displayName = nm;
-                                saveContactsLocked();
-                            }
-                        } else {
-                            displayName = from;
+                handleIncomingDm(p, js);
+                p.sendRaw("{\"type\":\"dm-ack\"}");
+                s.setSoTimeout(DM_LINK_IDLE_SECONDS * 1000);
+                synchronized (lock) { inboxDmPeers.add(p); }
+                try {
+                    while (!stopRequested && p.open) {
+                        String nextLine;
+                        try {
+                            nextLine = p.reader.readLine();
+                        } catch (SocketTimeoutException te) {
+                            break;
                         }
-                        addDmMessageLocked(senderId, "in", senderId,
-                                displayName == null || displayName.isEmpty() ? from : displayName, text,
-                                msgTs,
-                                js.optString("id", null), false);
-                        saveLocalDmsLocked();
-                        nTitle = displayName == null || displayName.isEmpty() ? from : displayName;
+                        if (nextLine == null) break;
+                        JSONObject env;
+                        try {
+                            env = new JSONObject(nextLine);
+                        } catch (Exception ex) {
+                            continue;
+                        }
+                        if (!"msg".equals(env.optString("type"))) continue;
+                        String nextPlain;
+                        try {
+                            synchronized (p.cryptoLock) {
+                                nextPlain = p.session.decryptText(env);
+                            }
+                        } catch (Exception ex) {
+                            continue;
+                        }
+                        JSONObject nextJs = parseInner(nextPlain);
+                        if (nextJs == null || !"dm".equals(nextJs.optString("kind"))) {
+                            continue;
+                        }
+                        handleIncomingDm(p, nextJs);
+                        p.sendRaw("{\"type\":\"dm-ack\"}");
                     }
-                    notifyIncoming(senderId, nTitle, text, msgTs);
-                    synchronized (lock) { md = mode; }
-                    if ("host".equals(md)) saveHostState();
-                    postChanged();
+                } finally {
+                    synchronized (lock) { inboxDmPeers.remove(p); }
                 }
+            } else {
+                p.sendRaw("{\"type\":\"dm-ack\"}");
             }
-            p.sendRaw("{\"type\":\"dm-ack\"}");
         } catch (Throwable e) {
             Diag.log(app, "inbox conn: " + safeMessage(e));
         } finally {
@@ -3629,19 +3764,124 @@ public class GroupController {
         }
     }
 
-    private void outboxLoop() {
-        while (!stopRequested) {
-            List<OutboxEntry> snap;
-            synchronized (lock) { snap = new ArrayList<>(outbox); }
-            for (OutboxEntry o : snap) {
-                if (stopRequested) break;
-                deliverDirect(o.peer, o.text, o.ts);
+    /** 处理一条直连私聊；可被同一持久连接上的后续消息重复调用。 */
+    private void handleIncomingDm(Peer p, JSONObject js) {
+        String senderId = p.id == null ? "" : p.id;
+        if (senderId.isEmpty()) return;
+        String from = js.optString("from", "");
+        String fromOnion = js.optString("fromOnion", "");
+        String fromAvatar = sanitizeAvatarSpec(js.optString("fromAvatar", ""));
+        String fromI2p = I2pSam.sanitizeDestination(js.optString("fromI2p", ""));
+        String text = js.optString("text", "");
+        final long msgTs = js.optLong("ts", System.currentTimeMillis());
+        if (text.isEmpty()) return;
+        String nTitle;
+        String md;
+        boolean addedDm;
+        synchronized (lock) {
+            md = mode;
+            String displayName;
+            if ("solo".equals(md)) {
+                if (!members.containsKey(senderId)) {
+                    String nm = sanitizeName(from, shortId(senderId));
+                    members.put(senderId, nm);
+                    addSystemLocked(nm + " 通过私聊联系了你");
+                }
+                if (!fromOnion.isEmpty()) memberOnions.put(senderId, fromOnion);
+                if (!fromAvatar.isEmpty()) memberAvatars.put(senderId, fromAvatar);
+                if (!fromI2p.isEmpty()) memberI2p.put(senderId, fromI2p);
+                displayName = members.get(senderId);
+                rebuildRosterLocked();
+                saveContactsLocked();
+            } else if ("host".equals(md) || "join".equals(md)) {
+                if (members.containsKey(senderId)) {
+                    if (!fromOnion.isEmpty()) memberOnions.put(senderId, fromOnion);
+                    if (!fromAvatar.isEmpty()) memberAvatars.put(senderId, fromAvatar);
+                    if (!fromI2p.isEmpty()) memberI2p.put(senderId, fromI2p);
+                    displayName = members.get(senderId);
+                } else {
+                    String nm = extraContacts.get(senderId);
+                    if (nm == null || nm.isEmpty()) {
+                        nm = sanitizeName(from, shortId(senderId));
+                    }
+                    extraContacts.put(senderId, nm);
+                    if (!fromOnion.isEmpty()) extraContactOnions.put(senderId, fromOnion);
+                    if (!fromAvatar.isEmpty()) extraContactAvatars.put(senderId, fromAvatar);
+                    if (!fromI2p.isEmpty()) extraContactI2p.put(senderId, fromI2p);
+                    displayName = nm;
+                    saveContactsLocked();
+                }
+            } else {
+                displayName = from;
             }
-            try {
-                Thread.sleep(2000);
-            } catch (InterruptedException e) {
-                break;
+            addedDm = addDmMessageLocked(senderId, "in", senderId,
+                    displayName == null || displayName.isEmpty() ? from : displayName, text,
+                    msgTs, js.optString("id", null), false);
+            saveLocalDmsLocked();
+            nTitle = displayName == null || displayName.isEmpty() ? from : displayName;
+        }
+        if (addedDm) notifyIncoming(senderId, nTitle, text, msgTs);
+        synchronized (lock) { md = mode; }
+        if ("host".equals(md)) saveHostState();
+        postChanged();
+    }
+
+    private void outboxLoop(long epoch) {
+        while (!stopRequested && runEpoch.get() == epoch) {
+            Set<String> peers = new HashSet<>();
+            synchronized (lock) {
+                for (OutboxEntry o : outbox) peers.add(o.peer);
             }
+            for (String peer : peers) {
+                synchronized (lock) {
+                    Long workerEpoch = outboxWorkers.get(peer);
+                    if (workerEpoch != null && workerEpoch == epoch) continue;
+                    outboxWorkers.put(peer, epoch);
+                }
+                new Thread(() -> drainPeerOutbox(peer, epoch),
+                        "sc-dm-" + shortId(peer)).start();
+            }
+            synchronized (outboxWake) {
+                try {
+                    outboxWake.wait(2000L);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /** 每个联系人一个独立 worker：一个离线联系人不会阻塞其他会话。 */
+    private void drainPeerOutbox(String peer, long epoch) {
+        try {
+            while (!stopRequested && runEpoch.get() == epoch) {
+                OutboxEntry entry = null;
+                synchronized (lock) {
+                    for (OutboxEntry o : outbox) {
+                        if (peer.equals(o.peer)) {
+                            entry = o;
+                            break;
+                        }
+                    }
+                }
+                if (entry == null) break;
+                boolean delivered = deliverDirect(entry.peer, entry.text, entry.ts, entry.id);
+                if (!delivered) {
+                    try {
+                        Thread.sleep(2000L);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+            }
+        } finally {
+            synchronized (lock) {
+                Long workerEpoch = outboxWorkers.get(peer);
+                if (workerEpoch != null && workerEpoch == epoch) {
+                    outboxWorkers.remove(peer);
+                }
+            }
+            synchronized (outboxWake) { outboxWake.notifyAll(); }
         }
     }
 
@@ -3665,7 +3905,7 @@ public class GroupController {
                 Socket s = null;
                 try {
                     s = new I2pSamTransport(ip).dial(
-                            new Endpoint("i2p", i2pClean, i2pPort, 100, 0), 30000);
+                            new Endpoint("i2p", i2pClean, i2pPort, 100, 0), DM_CONNECT_TIMEOUT_MS);
                     if (claimed.compareAndSet(false, true)) {
                         results.offer(new Object[]{s, null});
                     } else {
@@ -3679,7 +3919,7 @@ public class GroupController {
                 Socket s = null;
                 try {
                     s = getTorTransport().dial(
-                            new Endpoint("tor", onionClean, onionPort, 100, 0), 30000);
+                            new Endpoint("tor", onionClean, onionPort, 100, 0), DM_CONNECT_TIMEOUT_MS);
                     if (claimed.compareAndSet(false, true)) {
                         results.offer(new Object[]{s, null});
                     } else {
@@ -3696,7 +3936,8 @@ public class GroupController {
             Throwable last = null;
             try {
                 for (int i = 0; i < 2; i++) {
-                    Object[] result = results.poll(35000, TimeUnit.MILLISECONDS);
+                    Object[] result = results.poll(
+                            DM_CONNECT_TIMEOUT_MS + 2000L, TimeUnit.MILLISECONDS);
                     if (result == null) break;
                     if (result[0] != null) return (Socket) result[0];
                     last = (Throwable) result[1];
@@ -3718,7 +3959,7 @@ public class GroupController {
         if (hasI2p) {
             try {
                 return new I2pSamTransport(ip).dial(
-                        new Endpoint("i2p", i2pClean, i2pPort, 100, 0), 30000);
+                        new Endpoint("i2p", i2pClean, i2pPort, 100, 0), DM_CONNECT_TIMEOUT_MS);
             } catch (Throwable e) {
                 last = e;
                 Diag.log(app, "i2p dm connect: " + safeMessage(e));
@@ -3727,7 +3968,7 @@ public class GroupController {
         if (hasTor) {
             try {
                 return getTorTransport().dial(
-                        new Endpoint("tor", onionClean, onionPort, 100, 0), 30000);
+                        new Endpoint("tor", onionClean, onionPort, 100, 0), DM_CONNECT_TIMEOUT_MS);
             } catch (Throwable e) {
                 if (last != null) e.addSuppressed(last);
                 last = e;
@@ -3757,70 +3998,146 @@ public class GroupController {
         throw last == null ? new Exception("连接已取消") : last;
     }
 
-    private void deliverDirect(String peerId, String text, long ts) {
+    private boolean deliverDirect(String peerId, String text, long ts, String deliveryId) {
         String onion;
         String i2p;
         synchronized (lock) {
             onion = personOnionLocked(peerId);
             i2p = personI2pLocked(peerId);
         }
-        if ((onion == null || onion.isEmpty()) && (i2p == null || i2p.isEmpty())) return;
-        Socket s = null;
-        try {
-            s = connectInboxSocket(onion, i2p);
-            s.setSoTimeout(15000);
-            Peer p = new Peer();
-            p.sock = s;
-            p.reader = new BufferedReader(
-                    new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-            p.out = s.getOutputStream();
-            String line = p.reader.readLine();
-            if (line == null) throw new Exception("no bundle");
-            JSONObject hello = new JSONObject(line);
-            if (!"bundle".equals(hello.optString("type"))) throw new Exception("not a bundle");
-            JSONObject bundle = hello.getJSONObject("bundle");
-            PreKeyStore.ParsedBundle parsed = PreKeyStore.verifyBundle(bundle);
-            if (!peerId.equals(Primitives.fingerprint(parsed.ikEd))) {
-                throw new Exception("对方身份指纹不匹配");
+        if ((onion == null || onion.isEmpty()) && (i2p == null || i2p.isEmpty())) return false;
+
+        // 已有长连接：直接在同一 Double Ratchet 会话上发送，避免每条消息重新握手。
+        DmLink existing;
+        synchronized (lock) { existing = dmLinks.get(peerId); }
+        if (existing != null
+                && System.currentTimeMillis() - existing.lastUsed
+                > (DM_LINK_IDLE_SECONDS - 30) * 1000L) {
+            dropDmLink(peerId, existing);
+            existing.peer.close();
+            existing = null;
+        }
+        if (existing != null) {
+            try {
+                sendDmOnLink(existing, peerId, text, ts, deliveryId);
+                return true;
+            } catch (Throwable e) {
+                dropDmLink(peerId, existing);
+                existing.peer.close();
+                Diag.log(app, "dm link retry: " + safeMessage(e));
             }
-            Identity identity = ProfileStore.loadOrCreateIdentity(profileDir);
-            JSONObject js = new JSONObject();
-            js.put("sc", 1);
-            js.put("kind", "dm");
-            js.put("from", myName);
-            js.put("fromId", myId);
-            js.put("fromOnion", myOnion);
-            js.put("fromAvatar", myAvatarSpec == null ? "" : myAvatarSpec);
-            js.put("fromI2p", myI2pDest == null ? "" : myI2pDest);
-            js.put("to", peerId);
-            js.put("text", text);
-            js.put("ts", ts);
-            js.put("id", newId());
-            Session.InitResult ir = Session.buildInit(
-                    identity, bundle, js.toString().getBytes(StandardCharsets.UTF_8));
-            p.sendRaw(ir.initMessage.toString());
-            String ack = p.reader.readLine();
-            if (ack == null) throw new Exception("no ack");
-            synchronized (lock) {
-                String deliveredId = null;
+        }
+        if (tryNewDmConnection(peerId, onion, i2p, text, ts, deliveryId)) return true;
+        if (onion != null && !onion.isEmpty()
+                && tryNewDmConnection(peerId, onion, "", text, ts, deliveryId)) return true;
+        if (i2p != null && !i2p.isEmpty()
+                && tryNewDmConnection(peerId, "", i2p, text, ts, deliveryId)) return true;
+        return false;
+    }
+
+    private boolean tryNewDmConnection(String peerId, String onion, String i2p,
+                                       String text, long ts, String deliveryId) {
+        Socket s = null;
+        Peer p = null;
+        try {
+            s = connectDual(onion, INBOX_PORT, i2p, 0);
+            p = sendDmOverSocket(s, peerId, text, ts, deliveryId);
+            storeDmLink(peerId, p);
+            return true;
+        } catch (Throwable e) {
+            if (p != null) p.close();
+            else closeQuietly(s);
+            Diag.log(app, "dm deliver retry: " + safeMessage(e));
+            return false;
+        }
+    }
+
+    private JSONObject buildDmJson(String peerId, String text, long ts, String deliveryId)
+            throws Exception {
+        JSONObject js = new JSONObject();
+        js.put("sc", 1);
+        js.put("kind", "dm");
+        js.put("from", myName);
+        js.put("fromId", myId);
+        js.put("fromOnion", myOnion);
+        js.put("fromAvatar", myAvatarSpec == null ? "" : myAvatarSpec);
+        js.put("fromI2p", myI2pDest == null ? "" : myI2pDest);
+        js.put("to", peerId);
+        js.put("text", text);
+        js.put("ts", ts);
+        js.put("id", deliveryId == null || deliveryId.isEmpty() ? newId() : deliveryId);
+        return js;
+    }
+
+    private void sendDmOnLink(DmLink link, String peerId, String text, long ts,
+                              String deliveryId) throws Exception {
+        link.peer.sock.setSoTimeout(DM_CONNECT_TIMEOUT_MS);
+        link.peer.sendText(buildDmJson(peerId, text, ts, deliveryId).toString());
+        String ack = link.peer.reader.readLine();
+        if (ack == null) throw new Exception("no ack");
+        link.lastUsed = System.currentTimeMillis();
+        markDmDelivered(peerId, deliveryId);
+    }
+
+    /** 在刚建立的连接上完成首条 DM 的握手、发送并等待 ack；成功后保留连接。 */
+    private Peer sendDmOverSocket(Socket s, String peerId, String text, long ts,
+                                  String deliveryId) throws Exception {
+        Peer p = new Peer();
+        p.sock = s;
+        p.id = peerId;
+        p.reader = new BufferedReader(
+                new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+        p.out = s.getOutputStream();
+        s.setSoTimeout(15000);
+        String line = p.reader.readLine();
+        if (line == null) throw new Exception("no bundle");
+        JSONObject hello = new JSONObject(line);
+        if (!"bundle".equals(hello.optString("type"))) throw new Exception("not a bundle");
+        JSONObject bundle = hello.getJSONObject("bundle");
+        PreKeyStore.ParsedBundle parsed = PreKeyStore.verifyBundle(bundle);
+        if (!peerId.equals(Primitives.fingerprint(parsed.ikEd))) {
+            throw new Exception("对方身份指纹不匹配");
+        }
+        Identity identity = ProfileStore.loadOrCreateIdentity(profileDir);
+        JSONObject js = buildDmJson(peerId, text, ts, deliveryId);
+        Session.InitResult ir = Session.buildInit(
+                identity, bundle, js.toString().getBytes(StandardCharsets.UTF_8));
+        p.session = ir.session;
+        p.sendRaw(ir.initMessage.toString());
+        String ack = p.reader.readLine();
+        if (ack == null) throw new Exception("no ack");
+        markDmDelivered(peerId, deliveryId);
+        return p;
+    }
+
+    private void storeDmLink(String peerId, Peer p) {
+        synchronized (lock) {
+            DmLink old = dmLinks.put(peerId, new DmLink(peerId, p));
+            if (old != null && old.peer != p) old.peer.close();
+        }
+    }
+
+    private void dropDmLink(String peerId, DmLink link) {
+        synchronized (lock) {
+            if (dmLinks.get(peerId) == link) dmLinks.remove(peerId);
+        }
+    }
+
+    private void markDmDelivered(String peerId, String deliveryId) {
+        synchronized (lock) {
+            if (deliveryId != null) {
                 for (int i = 0; i < outbox.size(); i++) {
                     OutboxEntry o = outbox.get(i);
-                    if (o.peer.equals(peerId) && o.ts == ts) {
-                        deliveredId = o.id;
+                    if (o.id.equals(deliveryId)) {
                         outbox.remove(i);
+                        markOutboxDeliveredLocked(o.id);
+                        saveLocalDmsLocked();
                         break;
                     }
                 }
-                if (deliveredId != null) {
-                    markOutboxDeliveredLocked(deliveredId);
-                    saveLocalDmsLocked();
-                }
             }
-        } catch (Throwable e) {
-            Diag.log(app, "dm deliver retry: " + safeMessage(e));
-        } finally {
-            closeQuietly(s);
         }
+        postChanged();
     }
 
     private void saveLocalDmsLocked() {
@@ -3940,6 +4257,7 @@ public class GroupController {
     private void enqueueOutboxLocked(OutboxEntry entry) {
         if (!outboxHasIdLocked(entry.id)) outbox.add(entry);
         persistOutboxToCoreLocked(entry);
+        synchronized (outboxWake) { outboxWake.notifyAll(); }
     }
 
     private void markOutboxDeliveredLocked(String id) {
