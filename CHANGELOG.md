@@ -1,3 +1,7 @@
+## Burrow v11 alpha.17（11.0.0-alpha.17，预发布）
+
+Burrow v11 alpha.17：Tor/I2P 出站网络路径接入 Transport 适配器；群主连接用 TorSocksTransport，私聊收件箱按 I2pSamTransport→TorSocksTransport 回退。多会话切换仍在后续。
+
 ## Burrow v11 alpha.16（11.0.0-alpha.16，预发布）
 
 Burrow v11 alpha.16：数据库 v5 sessions 注册表、SessionRegistry；host/join/solo 就绪时登记当前活动会话，设置可查看会话注册表；新增 Tor/I2P 出站传输适配器（未接线）。仍是单活动会话网络。
