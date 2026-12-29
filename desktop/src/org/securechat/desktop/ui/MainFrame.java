@@ -9,6 +9,7 @@ import org.securechat.desktop.core.Models.Conversation;
 import org.securechat.desktop.core.Models.GroupMember;
 import org.securechat.desktop.core.Models.Message;
 import org.securechat.desktop.core.Models.Settings;
+import org.securechat.desktop.core.Updater;
 
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
@@ -119,6 +120,8 @@ public final class MainFrame {
 
     private JDialog membersDialog;
     private JDialog settingsDialog;
+    private JDialog updateProgressDialog;
+    private boolean updateChecking;
 
     private final Map<String, Conversation> conversations = new LinkedHashMap<>();
     private String currentKey = null;   // null until first refresh; "" is the home/card view
@@ -164,6 +167,9 @@ public final class MainFrame {
         frame.setVisible(true);
         frame.toFront();
         frame.requestFocus();
+        Timer t = new Timer(6000, e -> checkForUpdates(true));
+        t.setRepeats(false);
+        t.start();
     }
 
     public void exitApp() {
@@ -182,6 +188,94 @@ public final class MainFrame {
             frame.toFront();
             frame.requestFocus();
         });
+    }
+
+    /** 启动 6 秒后静默检查 Windows 发行版；手动检查时给出结果提示。 */
+    private void checkForUpdates(boolean startup) {
+        if (updateChecking) return;
+        updateChecking = true;
+        Updater.checkAsync((state, info, error) -> SwingUtilities.invokeLater(() -> {
+            updateChecking = false;
+            if (state == Updater.State.UPDATE && info != null) {
+                showUpdateAvailable(info);
+            } else if (!startup) {
+                if (state == Updater.State.OK) {
+                    toast("当前已是最新 Windows 版本 " + BurrowCore.VERSION);
+                } else {
+                    toast("检查更新失败：" + (error == null ? "未知错误" : error));
+                }
+            }
+        }));
+    }
+
+    private void showUpdateAvailable(Updater.Info info) {
+        String notes = info.notes == null ? "" : info.notes.trim();
+        if (notes.length() > 700) notes = notes.substring(0, 700) + "…";
+        Object[] options = new Object[]{"下载并更新", "稍后"};
+        int choice = JOptionPane.showOptionDialog(frame,
+                "<html><body style='width:460px'><b>发现新版本 burrowin " + info.version + "</b><br><br>"
+                        + esc(notes).replace("\n", "<br>")
+                        + "<br><br>下载完成后会校验 SHA-256，并自动替换当前程序目录。</body></html>",
+                "检查更新", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                null, options, options[0]);
+        if (choice == 0) downloadUpdate(info);
+    }
+
+    private void downloadUpdate(final Updater.Info info) {
+        if (updateProgressDialog != null && updateProgressDialog.isShowing()) return;
+        final JDialog d = new JDialog(frame, "正在下载 burrowin " + info.version, true);
+        d.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+        JPanel p = new JPanel(new BorderLayout(10, 10));
+        p.setBorder(BorderFactory.createEmptyBorder(18, 20, 18, 20));
+        JLabel label = new JLabel("正在准备更新…");
+        JProgressBar bar = new JProgressBar(0, 100);
+        bar.setStringPainted(true);
+        p.add(label, BorderLayout.NORTH);
+        p.add(bar, BorderLayout.CENTER);
+        d.setContentPane(p);
+        d.setSize(420, 120);
+        d.setLocationRelativeTo(frame);
+        updateProgressDialog = d;
+        Thread t = new Thread(() -> {
+            try {
+                File root = Updater.downloadAndExtract(info, core.getDataDir(), pct -> SwingUtilities.invokeLater(() -> {
+                    if (pct < 0) {
+                        bar.setIndeterminate(true);
+                        label.setText("正在下载更新包…");
+                    } else {
+                        bar.setIndeterminate(false);
+                        bar.setValue(pct);
+                        label.setText("正在下载更新包… " + pct + "%");
+                    }
+                }));
+                SwingUtilities.invokeLater(() -> {
+                    d.dispose();
+                    updateProgressDialog = null;
+                    int r = JOptionPane.showConfirmDialog(frame,
+                            "更新包已下载并校验。\n点击“立即更新”后程序会退出并替换文件，然后自动重启。",
+                            "安装更新", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+                    if (r == JOptionPane.OK_OPTION) {
+                        try {
+                            core.shutdown();
+                            Updater.launchApply(root, core.getDataDir());
+                        } catch (Exception e) {
+                            JOptionPane.showMessageDialog(frame, "启动更新失败：" + e.getMessage(),
+                                    "更新失败", JOptionPane.ERROR_MESSAGE);
+                        }
+                    }
+                });
+            } catch (Exception e) {
+                SwingUtilities.invokeLater(() -> {
+                    d.dispose();
+                    updateProgressDialog = null;
+                    JOptionPane.showMessageDialog(frame, "下载更新失败：" + e.getMessage(),
+                            "更新失败", JOptionPane.ERROR_MESSAGE);
+                });
+            }
+        }, "burrowin-update-download");
+        t.setDaemon(true);
+        t.start();
+        d.setVisible(true);
     }
 
     // ------------------------------------------------------------------ tray
@@ -1850,7 +1944,7 @@ public final class MainFrame {
         about.add(Box.createVerticalStrut(6));
         JButton checkUpdate = secondaryButton("检查更新");
         checkUpdate.setAlignmentX(Component.LEFT_ALIGNMENT);
-        checkUpdate.addActionListener(e -> openUrl(s.updateUrl));
+        checkUpdate.addActionListener(e -> checkForUpdates(false));
         about.add(checkUpdate);
         about.add(Box.createVerticalStrut(14));
         JLabel dataCap = new JLabel("本机数据目录");
