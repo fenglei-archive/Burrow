@@ -1,4 +1,4 @@
-# burrowin desktop 0.2.0
+# burrowin desktop 0.2.1
 
 **burrowin** 是 Burrow 的独立桌面版（Windows 10/11 x64 优先，Java 17 + Swing + FlatLaf）。
 无账号、无手机号，使用 Tor v3 洋葱服务、X3DH + Double Ratchet 端到端加密，与 Burrow Android 11.2.0 用户互通。
@@ -10,12 +10,12 @@
 
 发布包在 `dist/`：
 
-- `dist/burrowin-v0.2.0-win64.zip` — 自包含 Windows x64 发行包（含 `burrowin.jar`、`libs/`、`jre/`、`tor/`、`burrowin.bat`、`run.bat`、`burrowin-debug.bat` 及文档）
-- `dist/SHA256SUMS-0.2.0.txt` — 校验值
+- `dist/burrowin-v0.2.1-win64.zip` — 自包含 Windows x64 发行包（含 `burrowin.jar`、`libs/`、`jre/`、`tor/`、`burrowin.bat`、`run.bat`、`burrowin-debug.bat` 及文档）
+- `dist/SHA256SUMS-0.2.1.txt` — 校验值
 - `dist/burrowin.jar` + `dist/libs/` — 开发/测试用可运行 jar 与依赖
 - `MSIX-STORE-CHECKLIST.md` — 离 Microsoft Store 上架还缺的账号、材料与 MSIX 步骤
 
-Windows 启动方式：解压 zip → 进入 `burrowin-v0.2.0-win64\` → 双击 `burrowin.bat`。
+Windows 启动方式：解压 zip → 进入 `burrowin-v0.2.1-win64\` → 双击 `burrowin.bat`。
 **未在真实 Windows 10/11 机器上运行过**（构建环境是 Linux 无显示服务器）；Windows 真机验证清单见“已知限制”。
 
 ## 目录结构
@@ -127,7 +127,7 @@ bash test.sh
 
 ## Windows 发行包
 
-zip 内顶层目录 `burrowin-v0.2.0-win64/`：
+zip 内顶层目录 `burrowin-v0.2.1-win64/`：
 
 - `burrowin.jar`：manifest 含 `Main-Class: org.securechat.desktop.ui.BurrowApp`、`Class-Path: libs/...`
 - `libs/`：BouncyCastle 1.78.1、FlatLaf 3.5.4、org.json 20240303
@@ -135,7 +135,7 @@ zip 内顶层目录 `burrowin-v0.2.0-win64/`：
 - `tor/`：Tor Expert Bundle 16.0.4 的 `tor.exe`、GeoIP、lyrebird 插件、文档
 - `burrowin.bat`：优先用 `jre\bin\javaw.exe` 与 `tor\tor.exe`；`run.bat` 为兼容别名；`burrowin-debug.bat` 带控制台
 - 文档：`README-WINDOWS.txt`、`RELEASE-NOTES.md`、`PRIVACY-POLICY.md`、`THIRD-PARTY-NOTICES.txt`
-- `SHA256SUMS-0.2.0.txt` 在 zip 同级目录发布（不放在 zip 内，避免自引用）。
+- `SHA256SUMS-0.2.1.txt` 在 zip 同级目录发布（不放在 zip 内，避免自引用）。
 
 发布与校验：`scripts/verify-release.sh` 会 `unzip -t`、列 zip 关键条目、用 `unzip -p` 检查 jar 清单、检查运行时文件、计算哈希。
 
