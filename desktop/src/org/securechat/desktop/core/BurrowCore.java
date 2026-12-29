@@ -52,7 +52,7 @@ import java.util.UUID;
  * transport, same crypto kernel and inner JSON schema.
  */
 public final class BurrowCore {
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.2.1";
     public static final String ROLE_JOIN = "join";
     public static final String ROLE_HOST = "host";
     public static final int GROUP_PORT = 9000;
