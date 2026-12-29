@@ -1,5 +1,15 @@
 # Burrow 更新日志
 
+## burrowin 0.2.1（Windows 桌面版，2026-12-29）
+
+从 **burrowin 0.2.0** 到 **0.2.1**，补上 Windows 自动更新器：
+
+- 启动 6 秒后静默检查 GitHub 最新 `burrowin-v*` Release；设置页可手动检查
+- 发现新版本提示下载；读取同 Release 的 `SHA256SUMS` 并校验 zip
+- 下载解压后生成临时 `cmd` 脚本，等待旧进程退出，替换安装目录并重启
+- 更新依赖 GitHub Release 资产；从 0.2.0 首次升级到 0.2.1 需手动下载，之后进入自动更新链
+- 版本号 0.2.1；完整说明见 [RELEASE_NOTES_v0.2.1.md](RELEASE_NOTES_v0.2.1.md)
+
 ## burrowin 0.2.0（Windows 桌面版，2026-12-29）
 
 从 **burrowin 0.1.0** 到 **0.2.0**，以 Android 11.2.0 为基准补齐桌面端：
