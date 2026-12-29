@@ -260,6 +260,7 @@ public class LoopbackNodeTest {
         }
 
         // -------- offline outbox retry
+        a.disconnectDirectLinks();
         relay.offline.add(onionB);
         String offlineText = "离线时发出的消息";
         check(a.sendDirect(b.getMyFpr(), offlineText) == null, "queue offline DM");
