@@ -32,11 +32,12 @@ public final class Models {
         public String id = "";       // identity fingerprint
         public String name = "";
         public String onion = "";
+        public String i2p = "";
         public int unread;
 
         public Contact copy() {
             Contact c = new Contact();
-            c.id = id; c.name = name; c.onion = onion; c.unread = unread;
+            c.id = id; c.name = name; c.onion = onion; c.i2p = i2p; c.unread = unread;
             return c;
         }
     }
@@ -45,10 +46,11 @@ public final class Models {
         public String id = "";
         public String name = "";
         public String onion = "";
+        public String i2p = "";
 
         public GroupMember copy() {
             GroupMember m = new GroupMember();
-            m.id = id; m.name = name; m.onion = onion;
+            m.id = id; m.name = name; m.onion = onion; m.i2p = i2p;
             return m;
         }
     }
@@ -71,6 +73,10 @@ public final class Models {
         public String theme = "light";       // light / dark
         public String updateUrl = "https://github.com/fenglei-archive/Burrow/releases/latest";
         public String extraTorrc = "";
+        public boolean i2pEnabled = true;
+        public String i2pExecutable = "";
+        public String i2pSamHost = "127.0.0.1";
+        public int i2pSamPort = 17656;
         public boolean closeToTray = true;
         public boolean autoStartNode = true;
     }
@@ -86,6 +92,7 @@ public final class Models {
     public static class GroupState {
         public String role = "";            // "" / "join" / "host"
         public String hostOnion = "";
+        public String hostI2p = "";
         public String hostFpr = "";
         public String myGroupName = "";
         public String hostName = "";
