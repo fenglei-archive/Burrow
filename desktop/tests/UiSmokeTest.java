@@ -1,4 +1,5 @@
 import org.securechat.desktop.core.Invites;
+import org.securechat.desktop.core.ImageCodec;
 import org.securechat.desktop.core.Models.Message;
 import org.securechat.desktop.ui.Theme;
 import org.securechat.desktop.ui.Ui;
@@ -7,6 +8,9 @@ import javax.swing.JLabel;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.File;
+import java.util.Base64;
+import javax.imageio.ImageIO;
 
 /** Headless component smoke test: theme, HTML bubbles, avatars, invite parsing. */
 public class UiSmokeTest {
@@ -61,6 +65,23 @@ public class UiSmokeTest {
         Invites.Invite bad = Invites.parse("no invite here");
         check(!bad.complete(), "bad invite incomplete");
         check(Invites.sanitizeName("  a\nb\t" + "长".repeat(50), "x").length() <= 24, "name length limit");
+
+        String i2p = "A".repeat(516);
+        Invites.Invite cardI2p = Invites.parse(Invites.card("", "abcd-efgh-ijkl-mnop", i2p));
+        check(cardI2p.complete() && cardI2p.i2p.equals(i2p), "I2P card parse");
+        String chunk = ImageCodec.CHUNK_PREFIX + "img12345:1:2]]AAAA";
+        String[] parsed = ImageCodec.parseChunk(chunk);
+        check(parsed != null && parsed[0].equals("img12345") && parsed[1].equals("1"), "image chunk parse");
+        check(ImageCodec.displayText(chunk).contains("[图片]"), "image placeholder");
+        BufferedImage sample = new BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB);
+        File tmp = File.createTempFile("burrowin-img-", ".png");
+        try {
+            ImageIO.write(sample, "png", tmp);
+            String b64 = ImageCodec.encode(tmp);
+            check(b64 != null && Base64.getDecoder().decode(b64).length > 50, "image encode");
+        } finally {
+            tmp.delete();
+        }
         System.out.println("UI SMOKE TESTS OK: " + checks);
     }
 }
