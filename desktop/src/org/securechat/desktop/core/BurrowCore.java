@@ -52,7 +52,7 @@ import java.util.UUID;
  * transport, same crypto kernel and inner JSON schema.
  */
 public final class BurrowCore {
-    public static final String VERSION = "0.2.2";
+    public static final String VERSION = "0.2.3";
     public static final String ROLE_JOIN = "join";
     public static final String ROLE_HOST = "host";
     public static final int GROUP_PORT = 9000;
@@ -958,25 +958,71 @@ public final class BurrowCore {
     }
 
     private Socket connectInboxSocket(String onion, String i2p) throws Exception {
-        Exception last = null;
-        if (onion != null && !onion.isEmpty()) {
-            try {
-                return Socks5.connect("127.0.0.1", socksPort(), onion, INBOX_PORT);
-            } catch (Exception e) {
-                last = e;
-            }
-        }
-        if (i2p != null && !i2p.isEmpty()) {
-            I2pSam sam = i2pSam;
-            if (sam != null && i2pReady) {
+        return connectDual(onion, i2p, INBOX_PORT);
+    }
+
+    /** Tor 和 I2P 是平级通道，谁先完成连接就用谁；不再固定先尝试 Tor。 */
+    private Socket connectDual(String onion, String i2p, int port) throws Exception {
+        final String on = onion == null ? "" : onion.trim();
+        final String d = i2p == null ? "" : i2p.trim();
+        final I2pSam sam = i2pSam;
+        final boolean hasTor = !on.isEmpty();
+        final boolean hasI2p = sam != null && i2pReady && !d.isEmpty();
+        if (hasTor && hasI2p) {
+            final java.util.concurrent.BlockingQueue<Object[]> results =
+                    new java.util.concurrent.LinkedBlockingQueue<>();
+            final java.util.concurrent.atomic.AtomicBoolean claimed =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            Thread tTor = new Thread(() -> {
+                Socket s = null;
                 try {
-                    return sam.connect(i2p, DM_CONNECT_TIMEOUT_MS);
-                } catch (Exception e) {
-                    last = e;
+                    s = Socks5.connect("127.0.0.1", socksPort(), on, port);
+                    if (claimed.compareAndSet(false, true)) results.offer(new Object[]{s, null});
+                    else closeQuietly(s);
+                } catch (Throwable e) {
+                    results.offer(new Object[]{null, e});
                 }
+            }, "burrowin-dial-tor");
+            Thread tI2p = new Thread(() -> {
+                Socket s = null;
+                try {
+                    s = sam.connect(d, DM_CONNECT_TIMEOUT_MS);
+                    if (claimed.compareAndSet(false, true)) results.offer(new Object[]{s, null});
+                    else closeQuietly(s);
+                } catch (Throwable e) {
+                    results.offer(new Object[]{null, e});
+                }
+            }, "burrowin-dial-i2p");
+            tTor.setDaemon(true); tI2p.setDaemon(true);
+            tTor.start(); tI2p.start();
+            Throwable last = null;
+            try {
+                for (int i = 0; i < 2; i++) {
+                    Object[] r = results.poll(DM_CONNECT_TIMEOUT_MS + 2000L,
+                            java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (r == null) break;
+                    if (r[0] != null) return (Socket) r[0];
+                    last = (Throwable) r[1];
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                claimed.set(true);
+                throw new Exception("连接被取消");
             }
+            claimed.set(true);
+            if (last != null) throw last instanceof Exception ? (Exception) last : new Exception(TorManager.safe(last));
+            throw new Exception("Tor / I2P 连接超时");
         }
-        throw last == null ? new Exception("联系人没有私聊地址") : last;
+        Exception last = null;
+        if (hasTor) {
+            try { return Socks5.connect("127.0.0.1", socksPort(), on, port); }
+            catch (Exception e) { last = e; }
+        }
+        if (hasI2p) {
+            try { return sam.connect(d, DM_CONNECT_TIMEOUT_MS); }
+            catch (Exception e) { if (last != null) e.addSuppressed(last); last = e; }
+        }
+        throw last == null ? new Exception("联系人没有可用收件地址") : last;
     }
 
     private JSONObject dmJson(String peerId, String text, long ts, String id) throws Exception {
@@ -1370,25 +1416,7 @@ public final class BurrowCore {
     }
 
     private Socket connectGroupHost(String onion, String i2p) throws Exception {
-        Exception last = null;
-        if (onion != null && !onion.isEmpty()) {
-            try {
-                return Socks5.connect("127.0.0.1", socksPort(), onion, GROUP_PORT);
-            } catch (Exception e) {
-                last = e;
-            }
-        }
-        if (i2p != null && !i2p.isEmpty()) {
-            I2pSam sam = i2pSam;
-            if (sam != null && i2pReady) {
-                try {
-                    return sam.connect(i2p, DM_CONNECT_TIMEOUT_MS);
-                } catch (Exception e) {
-                    last = e;
-                }
-            }
-        }
-        throw last == null ? new Exception("群主没有可用地址") : last;
+        return connectDual(onion, i2p, GROUP_PORT);
     }
 
     private void handleGroupPlain(String plain) {
