@@ -1,6 +1,8 @@
 package org.securechat.desktop.ui;
 
 import org.securechat.desktop.core.BurrowCore;
+import org.securechat.desktop.core.ImageCodec;
+import org.securechat.desktop.core.I2pSam;
 import org.securechat.desktop.core.Invites;
 import org.securechat.desktop.core.Models.Contact;
 import org.securechat.desktop.core.Models.Conversation;
@@ -27,6 +29,7 @@ import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
+import javax.swing.ImageIcon;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -49,6 +52,7 @@ import java.awt.Cursor;
 import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Image;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics;
@@ -71,6 +75,7 @@ import java.awt.event.WindowEvent;
 import java.io.File;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -640,12 +645,18 @@ public final class MainFrame {
         card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
         card.setBorder(BorderFactory.createEmptyBorder(16, 18, 14, 18));
         card.setAlignmentX(Component.CENTER_ALIGNMENT);
-        card.setMaximumSize(new Dimension(600, 300));
-        card.setPreferredSize(new Dimension(560, 236));
+        card.setMaximumSize(new Dimension(600, 340));
+        card.setPreferredSize(new Dimension(560, 272));
 
         String onion = core.getSelfOnion();
         String onionShown = ready && !onion.isEmpty() ? onion : "等待 Tor 分配洋葱地址…";
         card.add(makeCredentialRow("私聊地址 · onion", onionShown, ready && !onion.isEmpty() ? onion : ""));
+        String i2p = core.getSelfI2p();
+        String i2pShown = i2p.isEmpty()
+                ? (core.getI2pStatus().isEmpty() ? "等待 I2P 启动…" : core.getI2pStatus())
+                : I2pSam.b32(i2p);
+        card.add(Box.createVerticalStrut(8));
+        card.add(makeCredentialRow("私聊地址 · I2P（B32）", i2pShown, i2p));
         card.add(Box.createVerticalStrut(10));
         card.add(makeCredentialRow("身份指纹 · fingerprint", core.getMyFpr(), core.getMyFpr()));
         card.add(Box.createVerticalStrut(10));
@@ -654,7 +665,7 @@ public final class MainFrame {
         quick.setOpaque(false);
         quick.setAlignmentX(Component.LEFT_ALIGNMENT);
         JButton copyCard = primaryButton("复制我的名片");
-        copyCard.setEnabled(ready);
+        copyCard.setEnabled((ready && !onion.isEmpty()) || !i2p.isEmpty());
         copyCard.addActionListener(e -> {
             copyToClipboard(core.getMyCardText());
             toast("名片已复制，可以发给朋友了");
@@ -825,9 +836,12 @@ public final class MainFrame {
         sendButton.setFont(Theme.bold.deriveFont(Font.BOLD, 13f));
         sendButton.setBorder(BorderFactory.createEmptyBorder(9, 22, 9, 22));
         sendButton.addActionListener(e -> sendCurrent());
-        JPanel sendWrap = new JPanel(new GridBagLayout());
+        JButton imageButton = secondaryButton("图片");
+        imageButton.addActionListener(e -> chooseAndSendImage());
+        JPanel sendWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         sendWrap.setOpaque(false);
         sendWrap.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 6));
+        sendWrap.add(imageButton);
         sendWrap.add(sendButton);
         inputBox.add(sendWrap, BorderLayout.EAST);
         inputOuter.add(inputBox, BorderLayout.CENTER);
@@ -937,7 +951,7 @@ public final class MainFrame {
             banner.setVisible(false);
         }
 
-        List<Message> msgs = core.getMessages(currentKey);
+        List<Message> msgs = collapseImages(core.getMessages(currentKey));
         int pending = 0;
         Message last = msgs.isEmpty() ? null : msgs.get(msgs.size() - 1);
         for (Message m : msgs) if (m.pending) pending++;
@@ -991,24 +1005,172 @@ public final class MainFrame {
         JPanel row = new JPanel(new BorderLayout(8, 0));
         row.setOpaque(false);
         row.setBorder(BorderFactory.createEmptyBorder(2, 14, 2, 14));
-        Ui.BubblePanel bubble = new Ui.BubblePanel(m, own, group, senderName);
+        JComponent bubble = (m.text != null && m.text.startsWith(ImageCodec.PREFIX))
+                ? imageBubble(m, own) : new Ui.BubblePanel(m, own, group, senderName);
+        JPanel bubbleCol = new JPanel();
+        bubbleCol.setLayout(new BoxLayout(bubbleCol, BoxLayout.Y_AXIS));
+        bubbleCol.setOpaque(false);
+        bubbleCol.add(bubble);
+        if (own && m.pending) {
+            JLabel pending = new JLabel("发送中…");
+            pending.setFont(Theme.tiny);
+            pending.setForeground(Theme.subtext);
+            pending.setAlignmentX(Component.RIGHT_ALIGNMENT);
+            bubbleCol.add(Box.createVerticalStrut(2));
+            bubbleCol.add(pending);
+        }
         if (own) {
-            row.add(bubble, BorderLayout.EAST);
+            row.add(bubbleCol, BorderLayout.EAST);
         } else if (group) {
             JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
             left.setOpaque(false);
             JLabel av = new JLabel(Theme.avatar(m.from == null ? "?" : m.from, m.fromId, 28));
             av.setVerticalAlignment(SwingConstants.TOP);
             left.add(av);
-            left.add(bubble);
+            left.add(bubbleCol);
             row.add(left, BorderLayout.WEST);
         } else {
-            row.add(bubble, BorderLayout.WEST);
+            row.add(bubbleCol, BorderLayout.WEST);
         }
         Dimension pref = row.getPreferredSize();
         row.setMaximumSize(new Dimension(Integer.MAX_VALUE, pref.height));
         row.setAlignmentX(Component.LEFT_ALIGNMENT);
         return row;
+    }
+
+    private JComponent imageBubble(Message m, boolean own) {
+        JLabel label = new JLabel();
+        label.setOpaque(true);
+        label.setBackground(own ? Theme.ownBubble : Theme.otherBubble);
+        label.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
+        try {
+            byte[] bytes = Base64.getDecoder().decode(
+                    m.text.substring(ImageCodec.PREFIX.length()));
+            ImageIcon icon = new ImageIcon(bytes);
+            int w = icon.getIconWidth();
+            int h = icon.getIconHeight();
+            if (w > 0 && h > 0) {
+                double s = Math.min(1.0, Math.min(240.0 / w, 320.0 / h));
+                Image scaled = icon.getImage().getScaledInstance(
+                        Math.max(1, (int) Math.round(w * s)),
+                        Math.max(1, (int) Math.round(h * s)), Image.SCALE_SMOOTH);
+                label.setIcon(new ImageIcon(scaled));
+            } else {
+                label.setText("[图片损坏]");
+            }
+        } catch (Throwable e) {
+            label.setText("[图片损坏]");
+        }
+        return label;
+    }
+
+    private void chooseAndSendImage() {
+        if (currentKey == null || currentKey.isEmpty()) return;
+        JFileChooser fc = new JFileChooser();
+        fc.setDialogTitle("选择要发送的图片");
+        if (fc.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
+        File file = fc.getSelectedFile();
+        if (file == null || !file.isFile()) return;
+        final String key = currentKey;
+        inputHint.setForeground(Theme.subtext);
+        inputHint.setText("正在压缩图片…");
+        Thread t = new Thread(() -> {
+            String b64 = ImageCodec.encode(file);
+            if (b64 == null || b64.isEmpty()) {
+                SwingUtilities.invokeLater(() -> {
+                    inputHint.setForeground(Theme.danger);
+                    inputHint.setText("图片读取失败，请选择常见格式的图片");
+                });
+                return;
+            }
+            int total = (b64.length() + ImageCodec.CHUNK_SIZE - 1) / ImageCodec.CHUNK_SIZE;
+            if (total < 1 || total > 32) {
+                SwingUtilities.invokeLater(() -> {
+                    inputHint.setForeground(Theme.danger);
+                    inputHint.setText("图片过大，请选择更小的图片");
+                });
+                return;
+            }
+            String imageId = ImageCodec.newImageId();
+            for (int i = 1; i <= total; i++) {
+                int from = (i - 1) * ImageCodec.CHUNK_SIZE;
+                int to = Math.min(b64.length(), from + ImageCodec.CHUNK_SIZE);
+                String text = ImageCodec.CHUNK_PREFIX + imageId + ":" + i + ":" + total
+                        + "]]" + b64.substring(from, to);
+                String err = "group".equals(key)
+                        ? core.sendGroup(text)
+                        : core.sendDirect(key.substring(3), text);
+                if (err != null) {
+                    final String msg = err;
+                    SwingUtilities.invokeLater(() -> {
+                        inputHint.setForeground(Theme.danger);
+                        inputHint.setText("发送图片失败：" + msg);
+                    });
+                    return;
+                }
+            }
+            SwingUtilities.invokeLater(() -> {
+                inputHint.setForeground(Theme.subtext);
+                inputHint.setText("图片已发送");
+            });
+        }, "burrowin-image-send");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 把同一张图片的多个文本分块合并成一个可显示的消息；缺块时显示占位。 */
+    private List<Message> collapseImages(List<Message> raw) {
+        Map<String, List<Message>> byImage = new LinkedHashMap<>();
+        for (Message m : raw) {
+            String[] c = ImageCodec.parseChunk(m.text);
+            if (c == null) continue;
+            byImage.computeIfAbsent(c[0], k -> new ArrayList<>()).add(m);
+        }
+        List<Message> out = new ArrayList<>();
+        Map<String, Boolean> seen = new LinkedHashMap<>();
+        for (Message m : raw) {
+            String[] c = ImageCodec.parseChunk(m.text);
+            if (c == null) {
+                out.add(m);
+                continue;
+            }
+            String id = c[0];
+            if (seen.put(id, Boolean.TRUE) != null) continue;
+            List<Message> parts = byImage.get(id);
+            int total = 0;
+            for (Message p : parts) {
+                String[] pc = ImageCodec.parseChunk(p.text);
+                if (pc == null) continue;
+                try { total = Math.max(total, Integer.parseInt(pc[2])); } catch (Exception ignored) {}
+            }
+            String[] data = new String[Math.max(0, total) + 1];
+            int have = 0;
+            boolean pending = false;
+            for (Message p : parts) {
+                if (p.pending) pending = true;
+                String[] pc = ImageCodec.parseChunk(p.text);
+                if (pc == null) continue;
+                try {
+                    int idx = Integer.parseInt(pc[1]);
+                    if (idx > 0 && idx <= total && data[idx] == null) {
+                        data[idx] = pc[3];
+                        have++;
+                    }
+                } catch (Exception ignored) {}
+            }
+            boolean complete = total > 0 && have == total;
+            Message syn = m.copy();
+            if (complete) {
+                StringBuilder sb = new StringBuilder(ImageCodec.PREFIX);
+                for (int i = 1; i <= total; i++) sb.append(data[i]);
+                syn.text = sb.toString();
+            } else {
+                syn.text = ImageCodec.PENDING_PREFIX + "图片接收中（" + have + "/" + total + "）";
+            }
+            syn.pending = pending;
+            out.add(syn);
+        }
+        return out;
     }
 
     private void sendCurrent() {
@@ -1066,6 +1228,10 @@ public final class MainFrame {
         info.add(makeCredentialRow("洋葱地址 · onion", c.onion == null || c.onion.isEmpty() ? "未公开" : c.onion,
                 c.onion == null ? "" : c.onion));
         info.add(Box.createVerticalStrut(8));
+        info.add(makeCredentialRow("I2P 地址",
+                c.i2p == null || c.i2p.isEmpty() ? "未公开" : I2pSam.b32(c.i2p),
+                c.i2p == null ? "" : c.i2p));
+        info.add(Box.createVerticalStrut(8));
         info.add(makeCredentialRow("身份指纹 · fingerprint", c.id, c.id));
         body.add(info);
         rootP.add(body, BorderLayout.CENTER);
@@ -1089,6 +1255,7 @@ public final class MainFrame {
         JPanel form = vertical();
         JTextField name = field("给对方的备注名（可选）");
         JTextField onion = field("xxxx…xxxx.onion");
+        JTextField i2p = field("I2P 完整地址（可选）");
         JTextField fpr = field("xxxx-xxxx-xxxx-xxxx");
         JLabel hint = new JLabel(" ");
         hint.setFont(Theme.small);
@@ -1102,6 +1269,8 @@ public final class MainFrame {
         form.add(Box.createVerticalStrut(10));
         form.add(block("洋葱地址", onion));
         form.add(Box.createVerticalStrut(10));
+        form.add(block("I2P 地址", i2p));
+        form.add(Box.createVerticalStrut(10));
         form.add(block("身份指纹", fpr));
         form.add(Box.createVerticalStrut(8));
         form.add(hint);
@@ -1110,15 +1279,16 @@ public final class MainFrame {
         form.add(error);
         rootP.add(form, BorderLayout.CENTER);
 
-        autoFillFromClipboard(name, onion, fpr, hint);
+        autoFillFromClipboard(name, onion, i2p, fpr, hint);
         paste.addActionListener(e -> {
             hint.setText(" ");
             Invites.Invite inv = Invites.parse(readClipboard());
             boolean any = false;
             if (!inv.name.isEmpty()) { name.setText(inv.name); any = true; }
             if (!inv.onion.isEmpty()) { onion.setText(inv.onion); any = true; }
+            if (!inv.i2p.isEmpty()) { i2p.setText(inv.i2p); any = true; }
             if (!inv.fpr.isEmpty()) { fpr.setText(inv.fpr); any = true; }
-            hint.setText(any ? "已从剪贴板识别，请核对后添加" : "剪贴板里没有找到 onion / fpr");
+            hint.setText(any ? "已从剪贴板识别，请核对后添加" : "剪贴板里没有找到 onion / I2P / fpr");
             hint.setForeground(any ? Theme.accent : Theme.subtext);
         });
 
@@ -1128,7 +1298,7 @@ public final class MainFrame {
         cancel.addActionListener(e -> d.dispose());
         JButton add = primaryButton("添加联系人");
         add.addActionListener(e -> {
-            String err = core.addContact(name.getText(), onion.getText(), fpr.getText());
+            String err = core.addContact(name.getText(), onion.getText(), fpr.getText(), i2p.getText());
             if (err != null) {
                 error.setText(err);
                 return;
@@ -1150,11 +1320,13 @@ public final class MainFrame {
         d.setVisible(true);
     }
 
-    private void autoFillFromClipboard(JTextField name, JTextField onion, JTextField fpr, JLabel hint) {
+    private void autoFillFromClipboard(JTextField name, JTextField onion, JTextField i2p,
+                                      JTextField fpr, JLabel hint) {
         Invites.Invite inv = Invites.parse(readClipboard());
         boolean any = false;
         if (!inv.name.isEmpty()) { name.setText(inv.name); any = true; }
         if (!inv.onion.isEmpty()) { onion.setText(inv.onion); any = true; }
+        if (!inv.i2p.isEmpty()) { i2p.setText(inv.i2p); any = true; }
         if (!inv.fpr.isEmpty()) { fpr.setText(inv.fpr); any = true; }
         if (any) {
             hint.setText("已从剪贴板识别邀请，请检查后继续");
@@ -1179,6 +1351,7 @@ public final class MainFrame {
         JTextField myName = field("你在群里显示的昵称");
         myName.setText(currentGroupNameOrDefault());
         JTextField hostOnion = field("群主邀请里的 onion 地址");
+        JTextField hostI2p = field("群主邀请里的 I2P 地址（可选）");
         JTextField hostFpr = field("群主邀请里的身份指纹");
         JLabel hint = new JLabel(" ");
         hint.setFont(Theme.small);
@@ -1191,6 +1364,8 @@ public final class MainFrame {
         join.add(block("群内昵称", myName));
         join.add(Box.createVerticalStrut(10));
         join.add(block("群主洋葱地址", hostOnion));
+        join.add(Box.createVerticalStrut(10));
+        join.add(block("群主 I2P 地址", hostI2p));
         join.add(Box.createVerticalStrut(10));
         join.add(block("群主身份指纹", hostFpr));
         join.add(Box.createVerticalStrut(8));
@@ -1235,18 +1410,20 @@ public final class MainFrame {
         tabs.addTab("创建群组", host);
         rootP.add(tabs, BorderLayout.CENTER);
 
-        autoFillGroupClipboard(hostOnion, hostFpr, hint);
+        autoFillGroupClipboard(hostOnion, hostI2p, hostFpr, hint);
         paste.addActionListener(e -> {
             Invites.Invite inv = Invites.parse(readClipboard());
             boolean any = false;
             if (!inv.onion.isEmpty()) { hostOnion.setText(inv.onion); any = true; }
+            if (!inv.i2p.isEmpty()) { hostI2p.setText(inv.i2p); any = true; }
             if (!inv.fpr.isEmpty()) { hostFpr.setText(inv.fpr); any = true; }
             hint.setText(any ? "已从剪贴板识别，请核对后加入" : "剪贴板里没有找到群组邀请");
             hint.setForeground(any ? Theme.accent : Theme.subtext);
         });
         joinBtn.addActionListener(e -> {
             error.setText("");
-            String err = core.startJoinGroup(hostOnion.getText(), hostFpr.getText(), myName.getText());
+            String err = core.startJoinGroup(hostOnion.getText(), hostI2p.getText(),
+                    hostFpr.getText(), myName.getText());
             if (err != null) { error.setText(err); return; }
             d.dispose();
             selectConversation("group");
@@ -1296,10 +1473,11 @@ public final class MainFrame {
         d.setVisible(true);
     }
 
-    private void autoFillGroupClipboard(JTextField onion, JTextField fpr, JLabel hint) {
+    private void autoFillGroupClipboard(JTextField onion, JTextField i2p, JTextField fpr, JLabel hint) {
         Invites.Invite inv = Invites.parse(readClipboard());
         boolean any = false;
         if (!inv.onion.isEmpty()) { onion.setText(inv.onion); any = true; }
+        if (!inv.i2p.isEmpty()) { i2p.setText(inv.i2p); any = true; }
         if (!inv.fpr.isEmpty()) { fpr.setText(inv.fpr); any = true; }
         if (any) {
             hint.setText("已从剪贴板识别群组邀请，请检查后加入");
@@ -1352,6 +1530,8 @@ public final class MainFrame {
             il.setForeground(Theme.text);
             il.setAlignmentX(Component.LEFT_ALIGNMENT);
             JLabel inv = new JLabel("<html><body style='width:400px'>onion=" + esc(core.getSelfOnion())
+                    + (core.getSelfI2p().isEmpty() ? ""
+                    : "<br>i2p=" + esc(I2pSam.b32(core.getSelfI2p())))
                     + "<br>fpr=" + esc(core.getMyFpr()) + "</body></html>");
             inv.setFont(Theme.mono);
             inv.setForeground(Theme.subtext);
@@ -1390,9 +1570,11 @@ public final class MainFrame {
             row.add(texts, BorderLayout.CENTER);
             JButton dm = secondaryButton("发私聊");
             dm.setFont(Theme.small);
-            dm.setEnabled(!self && m.onion != null && !m.onion.isEmpty());
+            boolean hasDm = (m.onion != null && !m.onion.isEmpty())
+                    || (m.i2p != null && !m.i2p.isEmpty());
+            dm.setEnabled(!self && hasDm);
             if (self) dm.setToolTipText("这是你自己");
-            if (!self && (m.onion == null || m.onion.isEmpty())) dm.setToolTipText("对方没有公开私聊地址");
+            if (!self && !hasDm) dm.setToolTipText("对方没有公开私聊地址");
             dm.addActionListener(e -> {
                 String err = core.ensureContact(m.id);
                 if (err != null) { toast(err); return; }
@@ -1557,6 +1739,69 @@ public final class MainFrame {
         torPanel.add(extraScroll);
         tabs.addTab("网络与 Tor", torPanel);
 
+        // ---- I2P
+        JPanel i2pPanel = vertical();
+        i2pPanel.setBorder(BorderFactory.createEmptyBorder(16, 4, 4, 4));
+        JCheckBox i2pEnabled = new JCheckBox("启用 I2P 自动双通道");
+        i2pEnabled.setOpaque(false);
+        i2pEnabled.setFont(Theme.base);
+        i2pEnabled.setForeground(Theme.text);
+        i2pEnabled.setSelected(s.i2pEnabled);
+        i2pEnabled.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel i2pStatus = new JLabel("<html><body style='width:480px'>"
+                + esc(core.getI2pStatus().isEmpty() ? "等待 I2P 启动" : core.getI2pStatus())
+                + "</body></html>");
+        i2pStatus.setFont(Theme.small);
+        i2pStatus.setForeground(Theme.subtext);
+        i2pStatus.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JTextField i2pExe = field("i2pd 或 i2pd.exe 的完整路径（留空使用内置/外部 SAM）");
+        i2pExe.setText(s.i2pExecutable);
+        JButton i2pBrowse = secondaryButton("浏览…");
+        i2pBrowse.addActionListener(e -> {
+            JFileChooser fc = new JFileChooser();
+            fc.setDialogTitle("选择 i2pd 可执行文件");
+            if (fc.showOpenDialog(d) == JFileChooser.APPROVE_OPTION) {
+                i2pExe.setText(fc.getSelectedFile().getAbsolutePath());
+            }
+        });
+        JPanel i2pRow = new JPanel(new BorderLayout(8, 0));
+        i2pRow.setOpaque(false);
+        i2pRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        i2pRow.add(i2pExe, BorderLayout.CENTER);
+        i2pRow.add(i2pBrowse, BorderLayout.EAST);
+        i2pRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+        JTextField samHost = field("127.0.0.1");
+        samHost.setText(s.i2pSamHost);
+        JTextField samPort = field("17656");
+        samPort.setText(String.valueOf(s.i2pSamPort));
+        JButton i2pRestart = secondaryButton("重启 I2P 路由");
+        i2pRestart.setAlignmentX(Component.LEFT_ALIGNMENT);
+        i2pRestart.addActionListener(e -> {
+            core.restartI2p();
+            toast("正在重启 I2P 路由…");
+            i2pStatus.setText("正在重启 I2P 路由…");
+        });
+        i2pPanel.add(i2pStatus);
+        i2pPanel.add(Box.createVerticalStrut(12));
+        i2pPanel.add(i2pEnabled);
+        i2pPanel.add(Box.createVerticalStrut(12));
+        i2pPanel.add(block("I2P 可执行文件", i2pRow));
+        i2pPanel.add(Box.createVerticalStrut(10));
+        i2pPanel.add(block("SAM 地址", samHost));
+        i2pPanel.add(Box.createVerticalStrut(10));
+        i2pPanel.add(block("SAM 端口", samPort));
+        i2pPanel.add(Box.createVerticalStrut(10));
+        JLabel i2pHelp = new JLabel("<html><body style='width:480px'>"
+                + "Windows 包内自带 i2pd；Linux 可安装 i2pd 或使用已有 SAM。"
+                + "I2P 不可用时自动继续走 Tor，不影响私聊和群聊。</body></html>");
+        i2pHelp.setFont(Theme.small);
+        i2pHelp.setForeground(Theme.subtext);
+        i2pHelp.setAlignmentX(Component.LEFT_ALIGNMENT);
+        i2pPanel.add(i2pHelp);
+        i2pPanel.add(Box.createVerticalStrut(12));
+        i2pPanel.add(i2pRestart);
+        tabs.addTab("I2P", i2pPanel);
+
         // ---- About
         JPanel about = vertical();
         about.setBorder(BorderFactory.createEmptyBorder(18, 4, 4, 4));
@@ -1578,10 +1823,11 @@ public final class MainFrame {
         about.add(brandRow);
         about.add(Box.createVerticalStrut(14));
         JLabel aboutText = new JLabel("<html><body style='width:480px'>"
-                + "burrowin 是 Burrow 加密聊天软件的独立桌面客户端，与 Android 10.0.14 用户互通。<br><br>"
+                + "burrowin 是 Burrow 加密聊天软件的独立桌面客户端，与 Android 11.2.0 用户互通。<br><br>"
                 + "• X3DH 握手 + Double Ratchet 前向保密<br>"
                 + "• Ed25519 身份指纹钉死与预密钥包验签<br>"
-                + "• Tor v3 洋葱服务：9001 私聊收件箱，9000 群组服务<br>"
+                + "• Tor v3 + I2P 自动双通道；Tor 9001/9000 与 I2P SAM 收件箱<br>"
+                + "• 私聊长连接复用、并行 outbox、图片消息和发送状态<br>"
                 + "• 无账号、无手机号；身份和聊天记录只保存在本机<br><br>"
                 + "协议为原型实现，尚未经过独立安全审计，请勿用于高风险场景。"
                 + "</body></html>");
@@ -1633,12 +1879,21 @@ public final class MainFrame {
             boolean newDark = themeBox.getSelectedIndex() == 1;
             boolean torChanged = !safe(torExe.getText()).trim().equals(safe(s.torExecutable).trim())
                     || !safe(extra.getText()).equals(safe(s.extraTorrc));
+            boolean i2pChanged = i2pEnabled.isSelected() != s.i2pEnabled
+                    || !safe(i2pExe.getText()).trim().equals(safe(s.i2pExecutable).trim())
+                    || !safe(samHost.getText()).trim().equals(safe(s.i2pSamHost).trim())
+                    || !safe(samPort.getText()).trim().equals(String.valueOf(s.i2pSamPort));
             Settings ns = core.getSettings();
             ns.nickname = nickname.getText();
             ns.theme = newDark ? "dark" : "light";
             ns.closeToTray = tray.isSelected();
             ns.torExecutable = safe(torExe.getText()).trim();
             ns.extraTorrc = safe(extra.getText());
+            ns.i2pEnabled = i2pEnabled.isSelected();
+            ns.i2pExecutable = safe(i2pExe.getText()).trim();
+            ns.i2pSamHost = safe(samHost.getText()).trim();
+            try { ns.i2pSamPort = Integer.parseInt(safe(samPort.getText()).trim()); }
+            catch (Exception ignored) { ns.i2pSamPort = 17656; }
             String err = core.updateSettings(ns);
             if (err != null) {
                 JOptionPane.showMessageDialog(d, err, "设置", JOptionPane.WARNING_MESSAGE);
@@ -1650,6 +1905,10 @@ public final class MainFrame {
             if (torChanged) {
                 core.restartTor();
                 toast("正在应用 Tor 设置并重启节点…");
+            }
+            if (i2pChanged) {
+                core.restartI2p();
+                toast("正在应用 I2P 设置并重启路由…");
             }
             if (finalThemeChanged) {
                 SwingUtilities.invokeLater(() -> applyTheme(newDark));
