@@ -604,29 +604,17 @@ public class MainActivity extends Activity implements GroupController.Listener {
         d.box.addView(actionRow("先开私聊（加好友）", "一对一聊天，先复制自己的名片",
                 v -> {
                     d.dialog.dismiss();
-                    if (!"idle".equals(controller.getStatus())) {
-                        toast("当前已有会话，请先在设置里重置会话");
-                        return;
-                    }
-                    showSoloDialog();
+                    confirmSwitchToSolo();
                 }), matchWrap(8));
         d.box.addView(actionRow("创建群聊（我来当群主）", "生成群邀请二维码，邀请成员加入",
                 v -> {
                     d.dialog.dismiss();
-                    if (!"idle".equals(controller.getStatus())) {
-                        toast("当前已有会话，请先在设置里重置会话");
-                        return;
-                    }
-                    showCreateGroupDialog();
+                    confirmSwitchToGroup(true);
                 }), matchWrap(8));
         d.box.addView(actionRow("加入别人的群聊", "扫群主的二维码，或粘贴群邀请",
                 v -> {
                     d.dialog.dismiss();
-                    if (!"idle".equals(controller.getStatus())) {
-                        toast("当前已有会话，请先在设置里重置会话");
-                        return;
-                    }
-                    showJoinDialog();
+                    confirmSwitchToGroup(false);
                 }), matchWrap(8));
         addDialogButtons(d, "知道了", null, null);
     }
@@ -1733,16 +1721,19 @@ public class MainActivity extends Activity implements GroupController.Listener {
             String mode = controller.getMode();
             if ("host".equals(mode) || "join".equals(mode)) {
                 String current = controller.getInviteFpr();
-                if (current != null && norm.equalsIgnoreCase(current)) toast("你已经在这个群里了");
-                else toast("当前正在使用群聊，请先在设置里重置会话再加入新群");
-                return;
+                if (current != null && norm.equalsIgnoreCase(current)) {
+                    toast("你已经在这个群里了");
+                    return;
+                }
             }
-            if (!"idle".equals(controller.getStatus())) {
-                toast("当前已有会话，请先在设置里重置会话再加入群组");
-                return;
-            }
-            tab = "messages";
-            showJoinDialog(onion, norm, I2pSam.sanitizeDestination(i2p));
+            String joinOnion = onion;
+            String joinFpr = norm;
+            String joinI2p = I2pSam.sanitizeDestination(i2p);
+            confirmSwitchSession("加入群聊", () -> {
+                tab = "messages";
+                settingsOpen = false;
+                showJoinDialog(joinOnion, joinFpr, joinI2p);
+            });
         } else if ("contact".equalsIgnoreCase(action)) {
             if ("idle".equals(controller.getStatus())) {
                 toast("请先开启个人私聊节点或加入群组，再添加联系人");
@@ -1768,11 +1759,8 @@ public class MainActivity extends Activity implements GroupController.Listener {
         }), matchWrap(10));
         d.box.addView(actionRow("加入群组", "使用该洋葱地址和指纹作为群主邀请", v -> {
             d.dialog.dismiss();
-            if (!"idle".equals(controller.getStatus())) {
-                toast("请先在设置里重置当前会话");
-                return;
-            }
-            showJoinDialog(onion, fpr, i2p);
+            final String go = onion, gf = fpr, gi = i2p;
+            confirmSwitchSession("加入群聊", () -> showJoinDialog(go, gf, gi));
         }), matchWrap(8));
         addDialogButtons(d, "取消", null, null);
     }
@@ -2978,15 +2966,24 @@ public class MainActivity extends Activity implements GroupController.Listener {
 
     /** 私聊节点在线时，允许用户带着确认停止私聊并切换到群聊。 */
     private void confirmSwitchToGroup(boolean create) {
+        confirmSwitchSession(create ? "创建群聊" : "加入群聊",
+                create ? this::showCreateGroupDialog : this::showJoinDialog);
+    }
+
+    private void confirmSwitchToSolo() {
+        confirmSwitchSession("开启私聊", this::showSoloDialog);
+    }
+
+    /** 当前有节点时，确认停止后切换到新会话；聊天记录和联系人保留，不再要求用户先重置。 */
+    private void confirmSwitchSession(String title, Runnable next) {
         if ("idle".equals(controller.getStatus())) {
-            if (create) showCreateGroupDialog();
-            else showJoinDialog();
+            next.run();
             return;
         }
-        Dlg d = createDialog(create ? "创建群聊" : "加入群聊",
-                "当前正在运行私聊节点。Burrow 同一时间只运行一个活动节点；继续会先停止当前私聊，"
-                        + "聊天记录和联系人会保留，然后打开" + (create ? "创建群聊" : "加入群聊") + "。");
-        addDialogButtons(d, "取消", "停止私聊并继续", () -> {
+        Dlg d = createDialog(title,
+                "当前已有节点在运行。Burrow 同一时间只运行一个活动节点；继续会先停止当前节点，"
+                        + "聊天记录和联系人会保留，然后打开新的" + title + "。");
+        addDialogButtons(d, "取消", "停止当前并继续", () -> {
             controller.reset();
             settingsOpen = false;
             inChat = false;
@@ -2995,8 +2992,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
             chatInput = null;
             chatMessagesBox = null;
             showCurrentScreen();
-            if (create) showCreateGroupDialog();
-            else showJoinDialog();
+            next.run();
             return true;
         });
     }
@@ -3005,20 +3001,20 @@ public class MainActivity extends Activity implements GroupController.Listener {
 
     private void showMainActions() {
         final Dlg d = createDialog("操作", null);
-        if ("idle".equals(controller.getStatus())) {
-            d.box.addView(menuItem("创建群聊（我来当群主）", p.text, v -> {
-                d.dialog.dismiss();
-                showCreateGroupDialog();
-            }));
-            d.box.addView(menuItem("加入别人的群聊", p.text, v -> {
-                d.dialog.dismiss();
-                showJoinDialog();
-            }));
-            d.box.addView(menuItem("开启私聊（加好友）", p.text, v -> {
-                d.dialog.dismiss();
-                showSoloDialog();
-            }));
-        } else {
+        boolean idle = "idle".equals(controller.getStatus());
+        d.box.addView(menuItem(idle ? "创建群聊（我来当群主）" : "创建群聊（切换会话）", p.text, v -> {
+            d.dialog.dismiss();
+            confirmSwitchToGroup(true);
+        }));
+        d.box.addView(menuItem(idle ? "加入别人的群聊" : "加入别人的群聊（切换会话）", p.text, v -> {
+            d.dialog.dismiss();
+            confirmSwitchToGroup(false);
+        }));
+        d.box.addView(menuItem(idle ? "开启私聊（加好友）" : "开启私聊（切换会话）", p.text, v -> {
+            d.dialog.dismiss();
+            confirmSwitchToSolo();
+        }));
+        if (!idle) {
             d.box.addView(menuItem("分享我的名片", p.text, v -> {
                 d.dialog.dismiss();
                 String onion = controller.getMyOnion();
