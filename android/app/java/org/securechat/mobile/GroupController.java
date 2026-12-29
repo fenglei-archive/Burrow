@@ -4615,6 +4615,7 @@ public class GroupController {
         torCircuitOn = false;
         torServiceReady = false;
         torSocksPort = -1;
+        Updater.setTorSocksPort(-1);
         torPortTries = 0;
         torService = null;
         torLatch = new CountDownLatch(1);
@@ -4733,6 +4734,7 @@ public class GroupController {
         try { port = svc.getSocksPort(); } catch (Exception ignored) {}
         if (port > 0) {
             torSocksPort = port;
+            Updater.setTorSocksPort(port);
             Diag.log(app, "Tor ready port=" + port);
             latch.countDown();
             return;
@@ -4769,6 +4771,7 @@ public class GroupController {
         torService = null;
         torServiceReady = false;
         torCircuitOn = false;
+        Updater.setTorSocksPort(-1);
         CountDownLatch latch = torLatch;
         if (latch != null) latch.countDown();
         torLatch = null;
