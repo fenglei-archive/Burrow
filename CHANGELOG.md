@@ -1,3 +1,7 @@
+## Burrow v11 alpha.20（11.0.0-alpha.20，预发布）
+
+Burrow v11 alpha.20：eventsAfter 查询、DatabaseReplicaStore、SyncCursorStore/DatabaseSyncCursorStore、ReplicaSyncCoordinator、Ed25519EventValidator；SyncStoreTest 90 通过。尚未接入 UI/真实网络，多会话并发未实现。
+
 ## Burrow v11 alpha.19（11.0.0-alpha.19，预发布）
 
 Burrow v11 alpha.19：会话注册表可点击切换已保存 host/join/solo 会话；先停当前节点再启目标，同一时间仍单活动会话。多会话并发尚未实现。
