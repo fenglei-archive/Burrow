@@ -1,3 +1,7 @@
+## Burrow v11 alpha.27（11.0.0-alpha.27，预发布）
+
+Burrow v11 alpha.27：每个会话本地启动 SyncListener，并通过 Tor 隐藏服务 9002 暴露；服务主机事件拉取，尚无客户端拉取/解密、鉴权和 9002 端口文档；旧群聊仍为主。
+
 ## Burrow v11 alpha.26（11.0.0-alpha.26，预发布）
 
 Burrow v11 alpha.26：主机新群聊消息生成群密钥 AEAD 加密、Ed25519 签名的 Event 并写入 events；链尾从数据库恢复。历史未回填，成员尚未同步解密，旧群聊仍为主路径。
