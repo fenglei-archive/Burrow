@@ -139,11 +139,14 @@ public final class Updater {
         File script = new File(dataDir, "updates/apply-" + System.currentTimeMillis() + ".cmd");
         if (script.getParentFile() != null) script.getParentFile().mkdirs();
         String nl = "\r\n";
+        File exe = new File(install, "burrowin.exe");
+        String launch = exe.isFile() ? exe.getAbsolutePath()
+                : new File(install, "burrowin.bat").getAbsolutePath();
         String cmd = "@echo off" + nl
                 + "ping 127.0.0.1 -n 3 >nul" + nl
                 + "xcopy /E /I /Y \"" + newRoot.getAbsolutePath() + "\\*\" \""
                 + install.getAbsolutePath() + "\\\" >nul" + nl
-                + "start \"\" \"" + new File(install, "burrowin.bat").getAbsolutePath() + "\"" + nl;
+                + "start \"\" \"" + launch + "\"" + nl;
         Files.write(script.toPath(), cmd.getBytes(StandardCharsets.UTF_8));
         final Process[] proc = new Process[1];
         new Thread(() -> {
