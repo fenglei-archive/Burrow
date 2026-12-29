@@ -364,6 +364,7 @@ public class GroupController {
     private String myAvatarSpec = "";
     private I2pSam i2pClient;
     private volatile boolean i2pStarting;
+    private volatile boolean i2pRouterStarted;
     private int i2pGeneration;
     private PreKeyStore activeStore;
     private volatile String i2pStatus = "未启用";
@@ -565,6 +566,42 @@ public class GroupController {
             return "idle".equals(st) ? "已启用，等待启动节点" : "已启用，等待重启节点";
         }
         return s;
+    }
+
+    /** Tor 是否已经可用；与 I2P 是平级通道，不依赖另一条。 */
+    public boolean isTorChannelReady() {
+        return torSocksPort > 0;
+    }
+
+    public boolean isI2pChannelReady() {
+        synchronized (lock) { return i2pClient != null; }
+    }
+
+    public String getTorChannelStatus() {
+        if (torSocksPort > 0) return "已连接";
+        if (torError != null && !torError.isEmpty()) return "失败";
+        String st = getStatus();
+        if ("idle".equals(st)) return "未启动";
+        if ("error".equals(st)) return "失败";
+        if ("tor".equals(st)) return "启动中";
+        return "连接中";
+    }
+
+    public String getI2pChannelStatus() {
+        if (!Prefs.i2pEnabled(app)) return "未启用";
+        synchronized (lock) {
+            if (i2pClient != null) return "已连接";
+        }
+        String s = i2pStatus == null ? "" : i2pStatus;
+        if (s.startsWith("I2P 路由失败")) return "失败";
+        if (s.contains("启动") || s.contains("等待") || s.contains("重试") || s.contains("重连")) {
+            return "启动中";
+        }
+        if (s.isEmpty() || "未启用".equals(s)) {
+            String st = getStatus();
+            return "idle".equals(st) ? "等待节点" : "启动中";
+        }
+        return "连接中";
     }
 
     public void setMyAvatarSpec(String spec) {
@@ -1228,8 +1265,9 @@ public class GroupController {
                 myId = Primitives.fingerprint(identity.edPub);
                 myName = name;
             }
-            waitTorReady();
-            String selfOnion = readOnionHostname();
+            startI2pEarly(store);
+            waitAnyTransportReady();
+            String selfOnion = torSocksPort > 0 ? readOnionHostname() : "";
             synchronized (lock) {
                 myOnion = selfOnion;
                 memberOnions.put(myId, selfOnion);
@@ -1470,6 +1508,15 @@ public class GroupController {
         closeQuietly(ss);
         closeQuietly(inbox);
         if (ip != null) ip.close();
+        boolean stopRouter = i2pRouterStarted;
+        i2pRouterStarted = false;
+        if (stopRouter) {
+            I2pRouterService.stop(app);
+            long closeDeadline = System.currentTimeMillis() + 2500L;
+            while (samPortOpen() && System.currentTimeMillis() < closeDeadline) {
+                try { Thread.sleep(100L); } catch (InterruptedException ignored) {}
+            }
+        }
         for (Peer p : plist) p.close();
         for (DmLink link : links) link.peer.close();
         for (Peer p : inboxPeers) p.close();
@@ -1498,25 +1545,28 @@ public class GroupController {
             eventSigningSeed = identity.edSeed;
             hostEventEdPub = identity.edPub.clone();
             hostEventChain = null;
-            waitTorReady();
+            // 先加载群状态，I2P 可以与 Tor 引导并行；I2P 入站需要成员表已有内容。
+            loadHostState(hostFpr, hostName);
+            startI2pEarly(store);
+            waitAnyTransportReady();
             Diag.log(app, "host tor ready");
-            String onion = null;
-            File hostFile = new File(hsDir, "hostname");
-            long deadline = System.currentTimeMillis() + 30000;
-            while (System.currentTimeMillis() < deadline && !stopRequested) {
-                if (hostFile.exists()) {
-                    String s = readText(hostFile).trim();
-                    if (s.endsWith(".onion")) {
-                        onion = s;
-                        break;
+            String onion = "";
+            if (torSocksPort > 0) {
+                File hostFile = new File(hsDir, "hostname");
+                long deadline = System.currentTimeMillis() + 30000;
+                while (System.currentTimeMillis() < deadline && !stopRequested) {
+                    if (hostFile.exists()) {
+                        String s = readText(hostFile).trim();
+                        if (s.endsWith(".onion")) {
+                            onion = s;
+                            break;
+                        }
                     }
+                    Thread.sleep(100);
                 }
-                Thread.sleep(100);
             }
             if (stopRequested) return;
-            if (onion == null) throw new Exception("未找到洋葱地址（隐藏服务未就绪）");
             synchronized (lock) { myOnion = onion; }
-            loadHostState(hostFpr, hostName);
             synchronized (lock) {
                 memberOnions.put(hostFpr, onion);
                 inviteOnion = onion;
@@ -1887,8 +1937,9 @@ public class GroupController {
                     }
                 }
             }
-            waitTorReady();
-            String selfOnion = readOnionHostname();
+            startI2pEarly(store);
+            waitAnyTransportReady();
+            String selfOnion = torSocksPort > 0 ? readOnionHostname() : "";
             synchronized (lock) { myOnion = selfOnion; }
             startAuxThreads(store, epoch);
             startReplicaSyncLoop(expectFpr);
@@ -3397,6 +3448,12 @@ public class GroupController {
         new Thread(() -> startI2pInbox(store), "sc-i2p").start();
     }
 
+    /** I2P 路由/SAM 与 Tor 引导并行，不阻塞 Tor 的启动；重复调用由 startI2pInbox 的 guard 吸收。 */
+    private void startI2pEarly(PreKeyStore store) {
+        synchronized (lock) { activeStore = store; }
+        new Thread(() -> startI2pInbox(store), "sc-i2p-early").start();
+    }
+
     /** 设置页在节点运行中打开 I2P 开关时立即尝试启动；Tor 会话不受影响。 */
     public void enableI2pIfRunning() {
         if (!Prefs.i2pEnabled(app)) return;
@@ -3421,7 +3478,10 @@ public class GroupController {
             i2pStatus = "未启用";
         }
         if (ip != null) ip.close();
-        I2pRouterService.stop(app);
+        if (i2pRouterStarted) {
+            i2pRouterStarted = false;
+            I2pRouterService.stop(app);
+        }
         postChanged();
     }
 
@@ -3478,13 +3538,16 @@ public class GroupController {
         }
         postChanged();
         I2pSam sam = null;
+        boolean startedRouter = false;
         try {
-            // v11 alpha：优先使用已运行的外部 SAM；没有时启动 Burrow 内置的 i2pd 路由。
+            // 外部 SAM 与内置 i2pd 是等价路径；没有外部 SAM 时启动内置路由。
             if (!samPortOpen()) {
                 I2pRouterService.clearStatus(app);
                 if (!I2pRouterService.start(app)) {
                     throw new Exception("无法启动内置 I2P 路由");
                 }
+                startedRouter = true;
+                i2pRouterStarted = true;
                 long waitStart = System.currentTimeMillis();
                 long deadline = waitStart + 90000L;
                 String lastRouterStatus = "";
@@ -3529,8 +3592,13 @@ public class GroupController {
                 }
             }
             Throwable lastStartError = null;
-            for (int attempt = 0; attempt < 3; attempt++) {
-                if (stopRequested || gen != i2pGeneration) return;
+            long samDeadline = System.currentTimeMillis() + 90000L;
+            int attempt = 0;
+            // i2pd 的 TCP 端口可能先于 SAM 真正可握手；ECONNREFUSED 是启动竞态，
+            // 不应当直接判定路由失败。给路由 90 秒完成 HELLO/SESSION 就绪。
+            while (System.currentTimeMillis() < samDeadline
+                    && !stopRequested && gen == i2pGeneration) {
+                attempt++;
                 sam = new I2pSam(Prefs.i2pSamHost(app), Prefs.i2pSamPort(app),
                         new File(filesDir, "i2p_destination.txt"));
                 try {
@@ -3539,18 +3607,20 @@ public class GroupController {
                     break;
                 } catch (Throwable e) {
                     lastStartError = e;
-                    Diag.log(app, "i2p SAM start retry " + (attempt + 1) + ": "
-                            + safeMessage(e));
-                    if (attempt < 2) {
-                        synchronized (lock) {
-                            if (gen == i2pGeneration) i2pStatus = "I2P SAM 重试中";
-                        }
-                        postChanged();
-                        try {
-                            Thread.sleep(2000);
-                        } catch (InterruptedException ie) {
-                            throw new Exception("I2P 启动被中断");
-                        }
+                    Diag.log(app, "i2p SAM start retry " + attempt + ": " + safeMessage(e));
+                    String routerStatus = startedRouter ? I2pRouterService.readStatus(app) : null;
+                    if (routerStatus != null && routerStatus.startsWith("error:")) {
+                        lastStartError = new Exception(routerStatus.substring(6));
+                        break;
+                    }
+                    synchronized (lock) {
+                        if (gen == i2pGeneration) i2pStatus = "I2P SAM 启动中，重试 " + attempt;
+                    }
+                    postChanged();
+                    try {
+                        Thread.sleep(1500L);
+                    } catch (InterruptedException ie) {
+                        throw new Exception("I2P 启动被中断");
                     }
                 }
             }
@@ -3608,6 +3678,10 @@ public class GroupController {
                 }
             }
             Diag.log(app, "i2p start: " + safeMessage(e));
+            if (startedRouter) {
+                i2pRouterStarted = false;
+                I2pRouterService.stop(app);
+            }
             if (current) postChanged();
         } finally {
             boolean current;
@@ -4700,6 +4774,40 @@ public class GroupController {
         torLatch = null;
         torConn = null;
         torReceiver = null;
+    }
+
+    /**
+     * 等待 Tor 或 I2P 任意一条通道就绪；两者是平级通道，不要求先等 Tor。
+     * 若其中一条仍在启动且另一条已可用，立即放行，后续连接自行选择可用通道。
+     */
+    private void waitAnyTransportReady() throws Exception {
+        if (torLatch == null) throw new Exception("节点尚未启动");
+        long deadline = System.currentTimeMillis() + TOR_TIMEOUT_SECONDS * 1000L;
+        while (!stopRequested) {
+            boolean torReady;
+            boolean i2pReady;
+            synchronized (lock) {
+                torReady = torSocksPort > 0;
+                i2pReady = i2pClient != null;
+            }
+            if (torReady || i2pReady) return;
+            boolean i2pOn = Prefs.i2pEnabled(app);
+            String i2pErr = i2pStatus == null ? "" : i2pStatus;
+            if (torError != null && (!i2pOn || i2pErr.startsWith("I2P 路由失败"))) {
+                throw new Exception("Tor/I2P 均未就绪: Tor " + torError
+                        + (i2pOn ? "；" + i2pErr : "；I2P 已关闭"));
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                throw new Exception("Tor/I2P 启动超时（Tor: " + (torError == null ? "等待中" : torError)
+                        + "；I2P: " + (i2pErr.isEmpty() ? "等待中" : i2pErr) + "）"
+                        + torLogTail());
+            }
+            try { Thread.sleep(100L); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Exception("等待节点启动被中断");
+            }
+        }
+        throw new Exception("节点启动已取消");
     }
 
     private void waitTorReady() throws Exception {
