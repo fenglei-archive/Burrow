@@ -2,6 +2,10 @@
 
 所有历史版本的 APK 与更新说明见 GitHub Releases，以下为从新到旧排序。
 
+## Burrow 10.0.21
+
+Burrow 10.0.21：设置页新增“Snowflake 桥”开关，可随时开启或关闭网络桥接；设置会持久保存，并在下次启动节点或重置会话后生效。
+
 ## Burrow 10.0.20
 
 Burrow 10.0.20：名片和二维码图片的保存目录从 Download/DSH-Go 改为 Download/Burrow；首次保存时系统会自动创建该目录；路径与保存提示同步更新。
