@@ -47,18 +47,20 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Desktop Burrow node.  Wire-compatible with Burrow Android 10.0.14's
- * GroupController: 9000 group service, 9001 private inbox, same crypto kernel
- * and inner JSON schema.  All state is persisted below {@code dataDir}.
+ * Desktop Burrow node.  Wire-compatible with Burrow Android 11.2.0's
+ * GroupController: 9000 group service, 9001 private inbox, Tor/I2P dual
+ * transport, same crypto kernel and inner JSON schema.
  */
 public final class BurrowCore {
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.2.0";
     public static final String ROLE_JOIN = "join";
     public static final String ROLE_HOST = "host";
     public static final int GROUP_PORT = 9000;
     public static final int INBOX_PORT = 9001;
     private static final int MAX_DM = 1000;
     private static final int MAX_GROUP = 600;
+    private static final int DM_CONNECT_TIMEOUT_MS = 15000;
+    private static final int DM_LINK_IDLE_SECONDS = 300;
 
     public interface Listener { void onChanged(); }
 
@@ -67,6 +69,7 @@ public final class BurrowCore {
     private final int socksPortOverride;
     private final String onionOverride;
     private final TorManager tor;
+    private final I2pManager i2pManager;
     private volatile Listener listener;
 
     private final Object lock = new Object();
@@ -79,6 +82,11 @@ public final class BurrowCore {
     private volatile boolean nodeStarted;
     private volatile boolean stopRequested;
     private volatile boolean torReady;
+    private volatile boolean i2pReady;
+    private volatile I2pSam i2pSam;
+    private volatile String selfI2p = "";
+    private volatile String i2pDetail = "";
+    private Thread i2pAcceptThread;
     private volatile TorManager.State torState = TorManager.State.STOPPED;
     private volatile int torPercent;
     private volatile String torDetail = "";
@@ -97,6 +105,8 @@ public final class BurrowCore {
     private final LinkedHashSet<String> seenDmIds = new LinkedHashSet<>();
     private final List<OutboxEntry> outbox = new ArrayList<>();
     private final Set<String> inFlight = new HashSet<>();
+    private final Map<String, DmLink> dmLinks = new LinkedHashMap<>();
+    private final Set<String> outboxWorkers = new HashSet<>();
     private final Set<Socket> liveInboxSockets = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object outboxWake = new Object();
     private volatile String lastDmError = "";
@@ -130,6 +140,7 @@ public final class BurrowCore {
                     java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
         } catch (Exception ignored) {}
         this.tor = useTor ? new TorManager(dir, this::onTorState) : null;
+        this.i2pManager = new I2pManager(dir);
         this.settings = loadSettings();
         try {
             this.identity = ProfileStore.loadOrCreateIdentity(dir);
@@ -200,6 +211,7 @@ public final class BurrowCore {
 
             if (useTor) {
                 tor.start(settings.torExecutable, localGroupPort, localInboxPort, settings.extraTorrc);
+                if (settings.i2pEnabled) startI2p();
             } else {
                 selfOnion = onionOverride;
                 torReady = true;
@@ -224,6 +236,12 @@ public final class BurrowCore {
             hostPeers.clear();
         }
         for (HostPeer p : peers) p.close();
+        List<DmLink> links;
+        synchronized (lock) {
+            links = new ArrayList<>(dmLinks.values());
+            dmLinks.clear();
+        }
+        for (DmLink link : links) closeQuietly(link.sock);
         // Stop accepting first, then close every accepted socket.  Otherwise an
         // accept racing with clear() could keep the inbox port bound.
         closeQuietly(inboxServer);
@@ -231,6 +249,7 @@ public final class BurrowCore {
         for (Socket s : new ArrayList<>(liveInboxSockets)) closeQuietly(s);
         liveInboxSockets.clear();
         if (tor != null) tor.stop();
+        stopI2p();
         joinConnected = false;
         synchronized (outboxWake) { outboxWake.notifyAll(); }
         if (joinThread != null) joinThread.interrupt();
@@ -288,21 +307,49 @@ public final class BurrowCore {
     private void startOutboxLoop() {
         outboxThread = new Thread(() -> {
             while (!stopRequested) {
-                List<OutboxEntry> snap;
-                synchronized (lock) { snap = new ArrayList<>(outbox); }
-                for (OutboxEntry e : snap) {
-                    if (stopRequested) break;
-                    deliverEntry(e);
+                Set<String> peers = new HashSet<>();
+                synchronized (lock) {
+                    for (OutboxEntry e : outbox) peers.add(e.peer);
+                    for (String peer : peers) {
+                        if (outboxWorkers.contains(peer)) continue;
+                        outboxWorkers.add(peer);
+                        Thread w = new Thread(() -> drainPeerOutbox(peer),
+                                "burrow-dm-" + Invites.shortId(peer));
+                        w.setDaemon(true);
+                        w.start();
+                    }
                 }
                 synchronized (outboxWake) {
                     if (!stopRequested) {
-                        try { outboxWake.wait(4500); } catch (InterruptedException ie) { break; }
+                        try { outboxWake.wait(1000); } catch (InterruptedException ie) { break; }
                     }
                 }
             }
         }, "burrow-outbox");
         outboxThread.setDaemon(true);
         outboxThread.start();
+    }
+
+    private void drainPeerOutbox(String peer) {
+        try {
+            while (!stopRequested) {
+                OutboxEntry entry = null;
+                synchronized (lock) {
+                    for (OutboxEntry e : outbox) {
+                        if (peer.equals(e.peer)) { entry = e; break; }
+                    }
+                }
+                if (entry == null) break;
+                deliverEntry(entry);
+                synchronized (lock) {
+                    if (!outboxContainsLocked(entry.id)) continue;
+                }
+                try { Thread.sleep(2000); } catch (InterruptedException e) { break; }
+            }
+        } finally {
+            synchronized (lock) { outboxWorkers.remove(peer); }
+            synchronized (outboxWake) { outboxWake.notifyAll(); }
+        }
     }
 
     // ------------------------------------------------------------------ Tor callbacks
@@ -347,6 +394,84 @@ public final class BurrowCore {
         if (launch) launchJoin();
     }
 
+    // ------------------------------------------------------------------ I2P
+
+    private void startI2p() {
+        Thread t = new Thread(() -> {
+            while (!stopRequested) {
+                I2pSam sam = null;
+                try {
+                    i2pDetail = "正在启动 I2P 路由…";
+                    changed();
+                    i2pManager.start(settings.i2pExecutable, settings.i2pSamHost, settings.i2pSamPort);
+                    sam = new I2pSam(settings.i2pSamHost, settings.i2pSamPort,
+                            new File(dir, "i2p_destination.txt"));
+                    sam.start();
+                    i2pSam = sam;
+                    selfI2p = sam.destination();
+                    i2pReady = true;
+                    i2pDetail = "I2P 已连接";
+                    boolean hostGroup = false;
+                    synchronized (lock) {
+                        if (ROLE_HOST.equals(group.role)) {
+                            updateHostMemberLocked();
+                            saveGroupStateLocked();
+                            hostGroup = true;
+                        }
+                    }
+                    if (hostGroup) broadcastHost(buildRosterLocked().toString(), null);
+                    changed();
+                    while (!stopRequested && i2pSam == sam) {
+                        Socket s = sam.accept();
+                        Thread h = new Thread(() -> handleI2pConnection(s), "burrow-i2p-peer");
+                        h.setDaemon(true);
+                        h.start();
+                    }
+                } catch (Exception e) {
+                    if (stopRequested) break;
+                    i2pDetail = TorManager.safe(e);
+                    i2pReady = false;
+                    changed();
+                } finally {
+                    if (i2pSam == sam) {
+                        i2pSam = null;
+                        i2pReady = false;
+                        selfI2p = "";
+                    }
+                    if (sam != null) sam.close();
+                }
+                if (!stopRequested) {
+                    try { Thread.sleep(2000); } catch (InterruptedException e) { break; }
+                }
+            }
+        }, "burrow-i2p");
+        t.setDaemon(true);
+        i2pAcceptThread = t;
+        t.start();
+    }
+
+    private void stopI2p() {
+        i2pReady = false;
+        I2pSam sam = i2pSam;
+        i2pSam = null;
+        if (sam != null) sam.close();
+        if (i2pManager != null) i2pManager.stop();
+        if (i2pAcceptThread != null) i2pAcceptThread.interrupt();
+        i2pAcceptThread = null;
+    }
+
+    /** 重启 I2P 路由和 SAM 会话；不影响当前位置的 Tor 连接。 */
+    public void restartI2p() {
+        stopI2p();
+        if (settings.i2pEnabled && useTor && !stopRequested) startI2p();
+        changed();
+    }
+
+    public String getSelfI2p() { return selfI2p == null ? "" : selfI2p; }
+    public boolean isI2pReady() { return i2pReady; }
+    public String getI2pStatus() { return i2pDetail == null ? "" : i2pDetail; }
+    public I2pManager getI2pManager() { return i2pManager; }
+
     public int socksPort() {
         return useTor ? tor.socksPort() : socksPortOverride;
     }
@@ -363,6 +488,10 @@ public final class BurrowCore {
             String u = o.optString("updateUrl", s.updateUrl);
             s.updateUrl = u == null || u.trim().isEmpty() ? s.updateUrl : u.trim();
             s.extraTorrc = o.optString("extraTorrc", "");
+            s.i2pEnabled = o.optBoolean("i2pEnabled", true);
+            s.i2pExecutable = o.optString("i2pExecutable", "");
+            s.i2pSamHost = o.optString("i2pSamHost", "127.0.0.1");
+            s.i2pSamPort = Math.max(1, o.optInt("i2pSamPort", 17656));
             s.closeToTray = o.optBoolean("closeToTray", true);
             s.autoStartNode = o.optBoolean("autoStartNode", true);
         }
@@ -408,6 +537,8 @@ public final class BurrowCore {
         Settings b = new Settings();
         b.nickname = a.nickname; b.torExecutable = a.torExecutable; b.theme = a.theme;
         b.updateUrl = a.updateUrl; b.extraTorrc = a.extraTorrc;
+        b.i2pEnabled = a.i2pEnabled; b.i2pExecutable = a.i2pExecutable;
+        b.i2pSamHost = a.i2pSamHost; b.i2pSamPort = a.i2pSamPort;
         b.closeToTray = a.closeToTray; b.autoStartNode = a.autoStartNode;
         return b;
     }
@@ -421,6 +552,10 @@ public final class BurrowCore {
         copy.theme = "dark".equals(copy.theme) ? "dark" : "light";
         copy.updateUrl = copy.updateUrl == null ? "" : copy.updateUrl.trim();
         copy.extraTorrc = copy.extraTorrc == null ? "" : copy.extraTorrc;
+        copy.i2pExecutable = copy.i2pExecutable == null ? "" : copy.i2pExecutable.trim();
+        copy.i2pSamHost = copy.i2pSamHost == null || copy.i2pSamHost.trim().isEmpty()
+                ? "127.0.0.1" : copy.i2pSamHost.trim();
+        if (copy.i2pSamPort < 1 || copy.i2pSamPort > 65535) copy.i2pSamPort = 17656;
         synchronized (lock) {
             settings = copy;
             saveSettingsLocked();
@@ -437,6 +572,10 @@ public final class BurrowCore {
             o.put("theme", settings.theme);
             o.put("updateUrl", settings.updateUrl);
             o.put("extraTorrc", settings.extraTorrc);
+            o.put("i2pEnabled", settings.i2pEnabled);
+            o.put("i2pExecutable", settings.i2pExecutable == null ? "" : settings.i2pExecutable);
+            o.put("i2pSamHost", settings.i2pSamHost);
+            o.put("i2pSamPort", settings.i2pSamPort);
             o.put("closeToTray", settings.closeToTray);
             o.put("autoStartNode", settings.autoStartNode);
             writeJsonAtomic(new File(dir, "desktop.json"), o);
@@ -463,8 +602,12 @@ public final class BurrowCore {
         if (!nodeStarted) return "节点尚未启动";
         if (!useTor) return "私聊节点在线（本地回环测试）";
         TorManager.State st = tor.state();
-        if (st == TorManager.State.READY)
-            return "私聊节点在线 · Tor 已连接";
+        if (st == TorManager.State.READY) {
+            String i2p = i2pReady ? "I2P 已连接"
+                    : (!settings.i2pEnabled ? "I2P 已关闭"
+                    : (i2pDetail.isEmpty() ? "I2P 启动中" : i2pDetail));
+            return "私聊节点在线 · Tor 已连接 · " + i2p;
+        }
         if (st == TorManager.State.BOOTSTRAPPING)
             return "正在加入 Tor 网络 " + tor.percent() + "%";
         if (st == TorManager.State.STARTING)
@@ -476,7 +619,7 @@ public final class BurrowCore {
 
     public boolean isGroupConnected() {
         String role = getGroupRole();
-        if (ROLE_HOST.equals(role)) return nodeStarted && (useTor ? torReady : true);
+        if (ROLE_HOST.equals(role)) return nodeStarted && (useTor ? (torReady || i2pReady) : true);
         return ROLE_JOIN.equals(role) && joinConnected;
     }
 
@@ -498,13 +641,13 @@ public final class BurrowCore {
     }
 
     public String getMyCardText() {
-        return Invites.card(getSelfOnion(), myFpr);
+        return Invites.card(getSelfOnion(), myFpr, getSelfI2p());
     }
 
     public String getGroupInviteText() {
         synchronized (lock) {
             if (!ROLE_HOST.equals(group.role)) return "";
-            return Invites.groupInvite(getSelfOnion(), myFpr, group.myGroupName);
+            return Invites.groupInvite(getSelfOnion(), myFpr, getSelfI2p(), group.myGroupName);
         }
     }
 
@@ -514,8 +657,15 @@ public final class BurrowCore {
     // ------------------------------------------------------------------ contacts and DM list
 
     public String addContact(String name, String onion, String fpr) {
+        return addContact(name, onion, fpr, "");
+    }
+
+    public String addContact(String name, String onion, String fpr, String i2p) {
         String on = Invites.normalizeOnion(onion);
-        if (!Invites.validOnion(on)) return "请填写完整的 v3 .onion 地址（56 位 + .onion）";
+        String i2 = I2pSam.sanitizeDestination(i2p);
+        if (!Invites.validOnion(on) && i2.isEmpty()) {
+            return "请填写 v3 .onion 地址或 I2P 地址";
+        }
         String id = Invites.normalizeFpr(fpr);
         if (id == null) return "身份指纹格式：xxxx-xxxx-xxxx-xxxx";
         if (id.equals(myFpr)) return "这是你自己的名片";
@@ -525,7 +675,8 @@ public final class BurrowCore {
             boolean isNew = c == null;
             if (isNew) { c = new Contact(); c.id = id; contacts.put(id, c); }
             c.name = nm;
-            c.onion = on;
+            c.onion = Invites.validOnion(on) ? on : "";
+            if (!i2.isEmpty()) c.i2p = i2;
             if (!dmMessages.containsKey(id)) dmMessages.put(id, new ArrayList<>());
             saveContactsLocked();
         }
@@ -539,13 +690,15 @@ public final class BurrowCore {
             GroupMember m = findMemberLocked(id);
             if (m == null) return "成员不存在";
             if (id.equals(myFpr)) return "这是你自己";
-            if (m.onion == null || m.onion.isEmpty()) return "对方未公开私聊地址";
-            if (!Invites.validOnion(Invites.normalizeOnion(m.onion))) return "对方的私聊地址无效";
+            if ((m.onion == null || m.onion.isEmpty())
+                    && (m.i2p == null || m.i2p.isEmpty())) return "对方未公开私聊地址";
             Contact c = contacts.get(id);
             boolean isNew = c == null;
             if (isNew) { c = new Contact(); c.id = id; contacts.put(id, c); }
             c.name = Invites.sanitizeName(m.name, "成员-" + Invites.shortId(id));
-            c.onion = Invites.normalizeOnion(m.onion);
+            c.onion = Invites.validOnion(Invites.normalizeOnion(m.onion))
+                    ? Invites.normalizeOnion(m.onion) : "";
+            if (m.i2p != null && !m.i2p.isEmpty()) c.i2p = m.i2p;
             if (!dmMessages.containsKey(id)) dmMessages.put(id, new ArrayList<>());
             saveContactsLocked();
         }
@@ -598,7 +751,8 @@ public final class BurrowCore {
                 cv.preview = last == null ? "还没有消息" : previewLocked(last, false);
                 cv.lastTime = last == null ? 0 : last.ts;
                 cv.unread = c.unread;
-                cv.subtitle = c.onion;
+                cv.subtitle = c.onion == null || c.onion.isEmpty()
+                        ? ("I2P " + Invites.shortId(c.i2p)) : c.onion;
                 out.add(cv);
             }
             Collections.sort(out, (a, b) -> {
@@ -610,6 +764,11 @@ public final class BurrowCore {
     }
 
     private String previewLocked(Message m, boolean inGroup) {
+        if (m.text != null && (m.text.contains(ImageCodec.CHUNK_PREFIX)
+                || m.text.contains(ImageCodec.PREFIX)
+                || m.text.contains(ImageCodec.PENDING_PREFIX))) {
+            return ImageCodec.displayText(m.text);
+        }
         String t = m.text == null ? "" : m.text.replace('\n', ' ');
         if ("sys".equals(m.dir)) return t;
         if (m.dir == null) return t;
@@ -675,7 +834,8 @@ public final class BurrowCore {
         synchronized (lock) {
             Contact c = contacts.get(peerId);
             if (c == null) return "联系人不存在";
-            if (c.onion == null || c.onion.isEmpty()) return "该联系人没有私聊地址";
+            if ((c.onion == null || c.onion.isEmpty())
+                    && (c.i2p == null || c.i2p.isEmpty())) return "该联系人没有私聊地址";
             Message m = new Message();
             m.id = newId();
             m.peer = peerId;
@@ -697,10 +857,6 @@ public final class BurrowCore {
         }
         changed();
         synchronized (outboxWake) { outboxWake.notifyAll(); }
-        final OutboxEntry e = entry;
-        Thread t = new Thread(() -> deliverEntry(e), "burrow-dm-send");
-        t.setDaemon(true);
-        t.start();
         return null;
     }
 
@@ -709,69 +865,153 @@ public final class BurrowCore {
         return null;
     }
 
+    /** 主动断开所有已复用的私聊长连接；下一条消息会重新建立会话。 */
+    public void disconnectDirectLinks() {
+        List<DmLink> links;
+        synchronized (lock) {
+            links = new ArrayList<>(dmLinks.values());
+            dmLinks.clear();
+        }
+        for (DmLink link : links) closeQuietly(link.sock);
+        changed();
+    }
+
     private void deliverEntry(OutboxEntry entry) {
         synchronized (lock) {
             if (!outboxContainsLocked(entry.id)) return;
             if (!inFlight.add(entry.id)) return;
         }
+        Socket s = null;
+        boolean keepSocket = false;
         try {
             String onion;
+            String i2p;
             String text;
             long ts;
             String id;
             synchronized (lock) {
                 Contact c = contacts.get(entry.peer);
-                if (c == null || c.onion == null || c.onion.isEmpty()) {
+                if (c == null || ((c.onion == null || c.onion.isEmpty())
+                        && (c.i2p == null || c.i2p.isEmpty()))) {
                     lastDmError = "联系人没有私聊地址";
                     return;
                 }
                 onion = c.onion;
+                i2p = c.i2p;
                 text = entry.text;
                 ts = entry.ts;
                 id = entry.id;
             }
-            try (Socket s = Socks5.connect("127.0.0.1", socksPort(), onion, INBOX_PORT)) {
-                s.setSoTimeout(30000);
-                BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-                OutputStream out = s.getOutputStream();
-                String line = r.readLine();
-                if (line == null) throw new Exception("对方没有发来预密钥包");
-                JSONObject hello = new JSONObject(line);
-                if (!"bundle".equals(hello.optString("type"))) throw new Exception("对方没有发来预密钥包");
-                JSONObject bundle = hello.getJSONObject("bundle");
-                PreKeyStore.ParsedBundle parsed = PreKeyStore.verifyBundle(bundle);
-                String gotFpr = Primitives.fingerprint(parsed.ikEd);
-                if (!entry.peer.equals(gotFpr)) throw new Exception("对方身份指纹不匹配");
-                JSONObject js = new JSONObject();
-                js.put("sc", 1);
-                js.put("kind", "dm");
-                js.put("from", getMyNickname());
-                js.put("fromId", myFpr);
-                js.put("fromOnion", getSelfOnion());
-                js.put("to", entry.peer);
-                js.put("text", text);
-                js.put("ts", ts);
-                js.put("id", id);
-                Session.InitResult ir = Session.buildInit(identity, bundle,
-                        js.toString().getBytes(StandardCharsets.UTF_8));
-                sendLine(out, ir.initMessage.toString());
-                String ack = r.readLine();
-                if (ack == null) throw new Exception("对方没有确认接收");
-                JSONObject a = new JSONObject(ack);
-                if (!"dm-ack".equals(a.optString("type"))) throw new Exception("对方没有确认接收");
-                boolean removed;
-                synchronized (lock) {
-                    removed = outboxRemoveLocked(entry.id);
-                    if (removed) saveDmStateLocked();
-                    lastDmError = "";
+
+            // 同一联系人已建立长连接时，直接在原 Double Ratchet 会话上继续发送。
+            DmLink link;
+            synchronized (lock) { link = dmLinks.get(entry.peer); }
+            if (link != null) {
+                try {
+                    sendDirectOnLink(link, entry.peer, text, ts, id);
+                    return;
+                } catch (Exception e) {
+                    synchronized (lock) {
+                        if (dmLinks.get(entry.peer) == link) dmLinks.remove(entry.peer);
+                    }
+                    closeQuietly(link.sock);
+                    lastDmError = TorManager.safe(e);
                 }
-                if (removed) changed();
             }
+
+            s = connectInboxSocket(onion, i2p);
+            s.setSoTimeout(DM_CONNECT_TIMEOUT_MS);
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+            OutputStream out = s.getOutputStream();
+            String line = r.readLine();
+            if (line == null) throw new Exception("对方没有发来预密钥包");
+            JSONObject hello = new JSONObject(line);
+            if (!"bundle".equals(hello.optString("type"))) throw new Exception("对方没有发来预密钥包");
+            JSONObject bundle = hello.getJSONObject("bundle");
+            PreKeyStore.ParsedBundle parsed = PreKeyStore.verifyBundle(bundle);
+            String gotFpr = Primitives.fingerprint(parsed.ikEd);
+            if (!entry.peer.equals(gotFpr)) throw new Exception("对方身份指纹不匹配");
+            JSONObject js = dmJson(entry.peer, text, ts, id);
+            Session.InitResult ir = Session.buildInit(identity, bundle,
+                    js.toString().getBytes(StandardCharsets.UTF_8));
+            sendLine(out, ir.initMessage.toString());
+            String ack = r.readLine();
+            if (ack == null) throw new Exception("对方没有确认接收");
+            JSONObject a = new JSONObject(ack);
+            if (!"dm-ack".equals(a.optString("type"))) throw new Exception("对方没有确认接收");
+            DmLink created = new DmLink(entry.peer, s, r, out, ir.session);
+            synchronized (lock) {
+                DmLink old = dmLinks.put(entry.peer, created);
+                if (old != null && old != created) closeQuietly(old.sock);
+                boolean removed = outboxRemoveLocked(entry.id);
+                if (removed) saveDmStateLocked();
+                lastDmError = "";
+            }
+            keepSocket = true;
+            changed();
         } catch (Exception e) {
             lastDmError = TorManager.safe(e);
         } finally {
+            if (!keepSocket) closeQuietly(s);
             synchronized (lock) { inFlight.remove(entry.id); }
         }
+    }
+
+    private Socket connectInboxSocket(String onion, String i2p) throws Exception {
+        Exception last = null;
+        if (onion != null && !onion.isEmpty()) {
+            try {
+                return Socks5.connect("127.0.0.1", socksPort(), onion, INBOX_PORT);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        if (i2p != null && !i2p.isEmpty()) {
+            I2pSam sam = i2pSam;
+            if (sam != null && i2pReady) {
+                try {
+                    return sam.connect(i2p, DM_CONNECT_TIMEOUT_MS);
+                } catch (Exception e) {
+                    last = e;
+                }
+            }
+        }
+        throw last == null ? new Exception("联系人没有私聊地址") : last;
+    }
+
+    private JSONObject dmJson(String peerId, String text, long ts, String id) throws Exception {
+        JSONObject js = new JSONObject();
+        js.put("sc", 1);
+        js.put("kind", "dm");
+        js.put("from", getMyNickname());
+        js.put("fromId", myFpr);
+        js.put("fromOnion", getSelfOnion());
+        js.put("fromI2p", getSelfI2p());
+        js.put("to", peerId);
+        js.put("text", text);
+        js.put("ts", ts);
+        js.put("id", id);
+        return js;
+    }
+
+    private void sendDirectOnLink(DmLink link, String peerId, String text, long ts, String id)
+            throws Exception {
+        link.sock.setSoTimeout(DM_CONNECT_TIMEOUT_MS);
+        JSONObject js = dmJson(peerId, text, ts, id);
+        JSONObject env;
+        synchronized (link) { env = link.session.encryptText(js.toString()); }
+        sendLine(link.out, env.toString());
+        String ack = link.reader.readLine();
+        if (ack == null) throw new Exception("对方没有确认接收");
+        JSONObject a = new JSONObject(ack);
+        if (!"dm-ack".equals(a.optString("type"))) throw new Exception("对方没有确认接收");
+        link.lastUsed = System.currentTimeMillis();
+        synchronized (lock) {
+            boolean removed = outboxRemoveLocked(id);
+            if (removed) saveDmStateLocked();
+            lastDmError = "";
+        }
+        changed();
     }
 
     private boolean outboxContainsLocked(String id) {
@@ -790,81 +1030,156 @@ public final class BurrowCore {
 
     private void handleInboxConnection(Socket s) {
         try {
-            s.setSoTimeout(30000);
-            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-            OutputStream out = s.getOutputStream();
-            JSONObject bundle;
-            synchronized (lock) { bundle = store.bundle(); }
-            JSONObject hello = new JSONObject();
-            hello.put("type", "bundle");
-            hello.put("bundle", bundle);
-            sendLine(out, hello.toString());
-
-            String line = r.readLine();
-            if (line == null) throw new Exception("empty init");
-            JSONObject initMsg = new JSONObject(line);
-            if (!"init".equals(initMsg.optString("type"))) throw new Exception("not an init message");
-            byte[][] ik = Identity.parsePublic(initMsg.getJSONObject("identity"));
-            String senderId = Primitives.fingerprint(ik[1]);
-            Session.AcceptResult ar;
-            synchronized (lock) {
-                ar = Session.acceptInit(store, initMsg);
-                while (store.opks.size() < PreKeyStore.OPK_POOL) store.newOpk();
-                ProfileStore.savePreKeys(dir, store);
-            }
-            String plain = new String(ar.firstPlaintext, StandardCharsets.UTF_8);
-            JSONObject js = parseInner(plain);
+            Established e = establishIncoming(s);
+            BufferedReader r = e.reader;
+            OutputStream out = e.out;
+            JSONObject js = parseInner(e.plain);
             if (js != null && "dm".equals(js.optString("kind"))) {
-                String fromId = js.optString("fromId", "");
-                if (!fromId.isEmpty() && !fromId.equals(senderId)) {
-                    throw new Exception("sender identity mismatch");
-                }
-                String from = js.optString("from", "");
-                String fromOnion = Invites.normalizeOnion(js.optString("fromOnion", ""));
-                String text = js.optString("text", "");
-                long ts = js.optLong("ts", System.currentTimeMillis());
-                String id = js.optString("id", "");
-                if (id.isEmpty()) id = newId();
-                if (!text.isEmpty()) {
-                    synchronized (lock) {
-                        Contact c = contacts.get(senderId);
-                        if (c == null) {
-                            c = new Contact();
-                            c.id = senderId;
-                            c.name = Invites.sanitizeName(from, "成员-" + Invites.shortId(senderId));
-                            contacts.put(senderId, c);
-                            dmMessages.computeIfAbsent(senderId, k -> new ArrayList<>());
-                            addSystemDmLocked(senderId, c.name + " 通过私聊联系了你");
-                        } else if (c.name == null || c.name.isEmpty()) {
-                            c.name = Invites.sanitizeName(from, "成员-" + Invites.shortId(senderId));
-                        }
-                        if (Invites.validOnion(fromOnion)) c.onion = fromOnion;
-                        GroupMember gm = findMemberLocked(senderId);
-                        if (gm != null && Invites.validOnion(fromOnion)) gm.onion = fromOnion;
-                        if (seenDmIds.add(id)) {
-                            Message m = new Message();
-                            m.id = id; m.peer = senderId; m.dir = "in";
-                            m.from = c.name; m.fromId = senderId; m.text = text; m.ts = ts;
-                            boolean active = ("dm:" + senderId).equals(activeKey);
-                            m.read = active;
-                            if (!active) c.unread++;
-                            List<Message> list = dmMessages.computeIfAbsent(senderId, k -> new ArrayList<>());
-                            list.add(m);
-                            trimList(list, MAX_DM);
-                            saveContactsLocked();
-                            saveDmStateLocked();
-                        }
+                handleIncomingDm(e.senderId, js);
+                sendLine(out, "{\"type\":\"dm-ack\"}");
+                s.setSoTimeout(DM_LINK_IDLE_SECONDS * 1000);
+                while (!stopRequested) {
+                    String nextLine;
+                    try {
+                        nextLine = r.readLine();
+                    } catch (SocketTimeoutException te) {
+                        break;
                     }
-                    changed();
+                    if (nextLine == null) break;
+                    JSONObject env;
+                    try { env = new JSONObject(nextLine); } catch (Exception bad) { continue; }
+                    if (!"msg".equals(env.optString("type"))) continue;
+                    String nextPlain;
+                    try {
+                        synchronized (e.session) { nextPlain = e.session.decryptText(env); }
+                    } catch (Exception bad) { continue; }
+                    JSONObject next = parseInner(nextPlain);
+                    if (next == null || !"dm".equals(next.optString("kind"))) continue;
+                    handleIncomingDm(e.senderId, next);
+                    sendLine(out, "{\"type\":\"dm-ack\"}");
                 }
+            } else {
+                sendLine(out, "{\"type\":\"dm-ack\"}");
             }
-            sendLine(out, "{\"type\":\"dm-ack\"}");
         } catch (Exception e) {
             // Sender will keep the message in its outbox and retry.
         } finally {
             liveInboxSockets.remove(s);
             closeQuietly(s);
         }
+    }
+
+    /** I2P 目的地址同时承载私聊与群组；按首条 JSON 的 kind 分流。 */
+    private void handleI2pConnection(Socket s) {
+        try {
+            Established e = establishIncoming(s);
+            JSONObject js = parseInner(e.plain);
+            // Windows/Android 群加入使用空首条密文，随后单独发送 join；
+            // 私聊则首条密文就是 dm。这里补读一条后再分流。
+            if ((e.plain == null || e.plain.isEmpty()) || js == null) {
+                String nextLine = e.reader.readLine();
+                if (nextLine == null) throw new Exception("empty inner message");
+                JSONObject firstEnv = new JSONObject(nextLine);
+                String firstPlain;
+                synchronized (e.session) { firstPlain = e.session.decryptText(firstEnv); }
+                e.plain = firstPlain;
+                js = parseInner(e.plain);
+            }
+            String kind = js == null ? "" : js.optString("kind", "");
+            if (ROLE_HOST.equals(getGroupRole()) && "join".equals(kind)) {
+                HostPeer p = new HostPeer();
+                p.sock = s;
+                p.reader = e.reader;
+                p.writer = new BufferedWriter(new OutputStreamWriter(e.out, StandardCharsets.UTF_8));
+                p.session = e.session;
+                p.id = e.senderId;
+                try {
+                    hostServePeer(p, e.plain);
+                } finally {
+                    p.close();
+                    synchronized (lock) { hostPeers.remove(p.id, p); }
+                    changed();
+                }
+                return;
+            }
+            if (js != null && "dm".equals(kind)) {
+                handleIncomingDm(e.senderId, js);
+                sendLine(e.out, "{\"type\":\"dm-ack\"}");
+                s.setSoTimeout(DM_LINK_IDLE_SECONDS * 1000);
+                while (!stopRequested) {
+                    String nextLine;
+                    try {
+                        nextLine = e.reader.readLine();
+                    } catch (SocketTimeoutException te) {
+                        break;
+                    }
+                    if (nextLine == null) break;
+                    JSONObject env;
+                    try { env = new JSONObject(nextLine); } catch (Exception bad) { continue; }
+                    if (!"msg".equals(env.optString("type"))) continue;
+                    String nextPlain;
+                    try {
+                        synchronized (e.session) { nextPlain = e.session.decryptText(env); }
+                    } catch (Exception bad) { continue; }
+                    JSONObject next = parseInner(nextPlain);
+                    if (next == null || !"dm".equals(next.optString("kind"))) continue;
+                    handleIncomingDm(e.senderId, next);
+                    sendLine(e.out, "{\"type\":\"dm-ack\"}");
+                }
+            } else {
+                sendLine(e.out, "{\"type\":\"dm-ack\"}");
+            }
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(s);
+        }
+    }
+
+    private void handleIncomingDm(String senderId, JSONObject js) {
+        String fromId = js.optString("fromId", "");
+        if (!fromId.isEmpty() && !fromId.equals(senderId)) return;
+        String from = js.optString("from", "");
+        String fromOnion = Invites.normalizeOnion(js.optString("fromOnion", ""));
+        String fromI2p = I2pSam.sanitizeDestination(js.optString("fromI2p", ""));
+        String text = js.optString("text", "");
+        long ts = js.optLong("ts", System.currentTimeMillis());
+        String id = js.optString("id", "");
+        if (id.isEmpty()) id = newId();
+        if (text.isEmpty()) return;
+        boolean added = false;
+        synchronized (lock) {
+            Contact c = contacts.get(senderId);
+            if (c == null) {
+                c = new Contact();
+                c.id = senderId;
+                c.name = Invites.sanitizeName(from, "成员-" + Invites.shortId(senderId));
+                contacts.put(senderId, c);
+                dmMessages.computeIfAbsent(senderId, k -> new ArrayList<>());
+                addSystemDmLocked(senderId, c.name + " 通过私聊联系了你");
+            } else if (c.name == null || c.name.isEmpty()) {
+                c.name = Invites.sanitizeName(from, "成员-" + Invites.shortId(senderId));
+            }
+            if (Invites.validOnion(fromOnion)) c.onion = fromOnion;
+            if (!fromI2p.isEmpty()) c.i2p = fromI2p;
+            GroupMember gm = findMemberLocked(senderId);
+            if (gm != null && Invites.validOnion(fromOnion)) gm.onion = fromOnion;
+            if (gm != null && !fromI2p.isEmpty()) gm.i2p = fromI2p;
+            if (seenDmIds.add(id)) {
+                Message m = new Message();
+                m.id = id; m.peer = senderId; m.dir = "in";
+                m.from = c.name; m.fromId = senderId; m.text = text; m.ts = ts;
+                boolean active = ("dm:" + senderId).equals(activeKey);
+                m.read = active;
+                if (!active) c.unread++;
+                List<Message> list = dmMessages.computeIfAbsent(senderId, k -> new ArrayList<>());
+                list.add(m);
+                trimList(list, MAX_DM);
+                saveContactsLocked();
+                saveDmStateLocked();
+                added = true;
+            }
+        }
+        if (added) changed();
     }
 
     private void addSystemDmLocked(String peerId, String text) {
@@ -878,17 +1193,26 @@ public final class BurrowCore {
 
     /** Joins (or replaces) the active group as a member.  Returns an error or null. */
     public String startJoinGroup(String hostOnion, String hostFpr, String nickname) {
+        return startJoinGroup(hostOnion, "", hostFpr, nickname);
+    }
+
+    public String startJoinGroup(String hostOnion, String hostI2p, String hostFpr, String nickname) {
         String on = Invites.normalizeOnion(hostOnion);
-        if (!Invites.validOnion(on)) return "请填写群主的 v3 .onion 邀请地址";
+        String hi = I2pSam.sanitizeDestination(hostI2p);
+        if (!Invites.validOnion(on) && hi.isEmpty()) {
+            return "请填写群主的 v3 .onion 地址或 I2P 地址";
+        }
+        if (!Invites.validOnion(on)) on = "";
         String fpr = Invites.normalizeFpr(hostFpr);
         if (fpr == null) return "请填写群主邀请里的身份指纹";
-        if (getSelfOnion().isEmpty() || !torReady) return "私聊节点尚未就绪，请等待 Tor 连接完成";
+        if (!torReady && !isI2pReady()) return "私聊节点尚未就绪，请等待 Tor 或 I2P 连接完成";
         if (fpr.equals(myFpr)) return "不能加入自己作为群主的群组，请使用“创建群组”";
         String nm = Invites.sanitizeName(nickname, "成员-" + Invites.shortId(myFpr));
         synchronized (lock) {
             closeJoinSocketLocked();
             group.role = ROLE_JOIN;
             group.hostOnion = on;
+            group.hostI2p = hi;
             group.hostFpr = fpr;
             group.myGroupName = nm;
             group.hostName = "";
@@ -944,11 +1268,13 @@ public final class BurrowCore {
                 BufferedWriter w;
                 Session session;
                 String hostOnion;
+                String hostI2p;
                 String hostFpr;
                 String nm;
                 String myOnion;
                 synchronized (lock) {
                     hostOnion = group.hostOnion;
+                    hostI2p = group.hostI2p;
                     hostFpr = group.hostFpr;
                     nm = group.myGroupName;
                     myOnion = selfOnion;
@@ -957,8 +1283,8 @@ public final class BurrowCore {
                 }
                 changed();
                 try {
-                    s = Socks5.connect("127.0.0.1", socksPort(), hostOnion, GROUP_PORT);
-                    s.setSoTimeout(30000);
+                    s = connectGroupHost(hostOnion, hostI2p);
+                    s.setSoTimeout(DM_CONNECT_TIMEOUT_MS);
                     r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
                     w = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
                     String line = r.readLine();
@@ -979,6 +1305,7 @@ public final class BurrowCore {
                     join.put("kind", "join");
                     join.put("name", nm);
                     join.put("onion", myOnion == null ? "" : myOnion);
+                    join.put("i2p", getSelfI2p());
                     synchronized (joinCryptoLock) {
                         sendLine(w, session.encryptText(join.toString()).toString());
                     }
@@ -1042,6 +1369,28 @@ public final class BurrowCore {
         }
     }
 
+    private Socket connectGroupHost(String onion, String i2p) throws Exception {
+        Exception last = null;
+        if (onion != null && !onion.isEmpty()) {
+            try {
+                return Socks5.connect("127.0.0.1", socksPort(), onion, GROUP_PORT);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        if (i2p != null && !i2p.isEmpty()) {
+            I2pSam sam = i2pSam;
+            if (sam != null && i2pReady) {
+                try {
+                    return sam.connect(i2p, DM_CONNECT_TIMEOUT_MS);
+                } catch (Exception e) {
+                    last = e;
+                }
+            }
+        }
+        throw last == null ? new Exception("群主没有可用地址") : last;
+    }
+
     private void handleGroupPlain(String plain) {
         if (plain == null || plain.isEmpty()) return;
         JSONObject js = parseInner(plain);
@@ -1057,6 +1406,8 @@ public final class BurrowCore {
                 synchronized (lock) {
                     if (!ROLE_JOIN.equals(group.role)) return;
                     String you = js.optString("you", myFpr);
+                    String hostI2p = I2pSam.sanitizeDestination(js.optString("hostI2p", ""));
+                    if (!hostI2p.isEmpty()) group.hostI2p = hostI2p;
                     group.members.clear();
                     parseMembersLocked(js.optJSONArray("members"));
                     ensureSelfMemberLocked();
@@ -1190,9 +1541,11 @@ public final class BurrowCore {
             m.name = Invites.sanitizeName(o.optString("name", ""), "成员-" + Invites.shortId(id));
             String on = Invites.normalizeOnion(o.optString("onion", ""));
             m.onion = Invites.validOnion(on) ? on : "";
+            m.i2p = I2pSam.sanitizeDestination(o.optString("i2p", ""));
             group.members.add(m);
             Contact c = contacts.get(id);
             if (c != null && !m.onion.isEmpty()) c.onion = m.onion;
+            if (c != null && m.i2p != null && !m.i2p.isEmpty()) c.i2p = m.i2p;
         }
     }
 
@@ -1265,7 +1618,7 @@ public final class BurrowCore {
         long ts = System.currentTimeMillis();
         String id = newId();
         if (ROLE_HOST.equals(role)) {
-            if (!nodeStarted || (useTor && !torReady)) return "群主节点尚未就绪";
+            if (!nodeStarted || (useTor && !torReady && !i2pReady)) return "群主节点尚未就绪";
             JSONObject out = new JSONObject();
             String fromName;
             synchronized (lock) {
@@ -1340,7 +1693,10 @@ public final class BurrowCore {
 
     /** Creates (or replaces) the active group with this desktop node as host. */
     public String startHostGroup(String nickname) {
-        if (getSelfOnion().isEmpty() || !torReady) return "私聊节点尚未就绪，请等待 Tor 连接完成";
+        if ((getSelfOnion().isEmpty() && getSelfI2p().isEmpty())
+                || (!torReady && !isI2pReady())) {
+            return "私聊节点尚未就绪，请等待 Tor 或 I2P 连接完成";
+        }
         String nm = Invites.sanitizeName(nickname, "群主");
         synchronized (lock) {
             closeJoinSocketLocked();
@@ -1348,7 +1704,8 @@ public final class BurrowCore {
             hostPeers.clear();
             for (HostPeer p : old) p.close();
             group.role = ROLE_HOST;
-            group.hostOnion = selfOnion;
+            group.hostOnion = Invites.validOnion(selfOnion) ? selfOnion : "";
+            group.hostI2p = getSelfI2p();
             group.hostFpr = myFpr;
             group.hostName = nm;
             group.myGroupName = nm;
@@ -1357,7 +1714,7 @@ public final class BurrowCore {
             group.unread = 0;
             seenGroupIds.clear();
             GroupMember me = new GroupMember();
-            me.id = myFpr; me.name = nm; me.onion = selfOnion;
+            me.id = myFpr; me.name = nm; me.onion = selfOnion; me.i2p = getSelfI2p();
             group.members.add(me);
             Message sys = new Message();
             sys.id = newId(); sys.dir = "sys"; sys.text = nm + " 创建了群聊";
@@ -1427,54 +1784,102 @@ public final class BurrowCore {
         }
     }
 
+    /** 已建立的双向私聊连接；首条消息用 X3DH 建立，后续直接复用 Double Ratchet 会话。 */
+    private static class DmLink {
+        final String peer;
+        final Socket sock;
+        final BufferedReader reader;
+        final OutputStream out;
+        final Session session;
+        volatile long lastUsed;
+
+        DmLink(String peer, Socket sock, BufferedReader reader, OutputStream out, Session session) {
+            this.peer = peer;
+            this.sock = sock;
+            this.reader = reader;
+            this.out = out;
+            this.session = session;
+            this.lastUsed = System.currentTimeMillis();
+        }
+    }
+
+    private static class Established {
+        Socket sock;
+        BufferedReader reader;
+        OutputStream out;
+        Session session;
+        String senderId;
+        String plain;
+    }
+
+    /** 收件端统一握手：发送 bundle、接受 init、解出首条 JSON；调用者负责 socket 生命周期。 */
+    private Established establishIncoming(Socket s) throws Exception {
+        Established e = new Established();
+        e.sock = s;
+        s.setSoTimeout(DM_CONNECT_TIMEOUT_MS);
+        e.reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+        e.out = s.getOutputStream();
+        JSONObject bundle;
+        synchronized (lock) { bundle = store.bundle(); }
+        JSONObject hello = new JSONObject();
+        hello.put("type", "bundle");
+        hello.put("bundle", bundle);
+        sendLine(e.out, hello.toString());
+
+        String line = e.reader.readLine();
+        if (line == null) throw new Exception("empty init");
+        JSONObject initMsg = new JSONObject(line);
+        if (!"init".equals(initMsg.optString("type"))) throw new Exception("not an init message");
+        byte[][] ik = Identity.parsePublic(initMsg.getJSONObject("identity"));
+        e.senderId = Primitives.fingerprint(ik[1]);
+        Session.AcceptResult ar;
+        synchronized (lock) {
+            ar = Session.acceptInit(store, initMsg);
+            while (store.opks.size() < PreKeyStore.OPK_POOL) store.newOpk();
+            ProfileStore.savePreKeys(dir, store);
+        }
+        e.session = ar.session;
+        e.plain = new String(ar.firstPlaintext, StandardCharsets.UTF_8);
+        return e;
+    }
+
     private void handleHostPeer(Socket s) {
         HostPeer p = new HostPeer();
         p.sock = s;
         try {
-            s.setSoTimeout(30000);
-            p.reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-            p.writer = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
-            JSONObject bundle;
-            synchronized (lock) { bundle = store.bundle(); }
-            JSONObject hello = new JSONObject();
-            hello.put("type", "bundle");
-            hello.put("bundle", bundle);
-            p.sendRaw(hello.toString());
-
-            String line = p.reader.readLine();
-            if (line == null) throw new Exception("对方没有完成握手");
-            JSONObject initMsg = new JSONObject(line);
-            if (!"init".equals(initMsg.optString("type"))) throw new Exception("not an init message");
-            byte[][] ik = Identity.parsePublic(initMsg.getJSONObject("identity"));
-            p.id = Primitives.fingerprint(ik[1]);
-            Session.AcceptResult ar;
-            synchronized (lock) {
-                ar = Session.acceptInit(store, initMsg);
-                while (store.opks.size() < PreKeyStore.OPK_POOL) store.newOpk();
-                ProfileStore.savePreKeys(dir, store);
-            }
-            p.session = ar.session;
-            s.setSoTimeout(0);
-            if (ar.firstPlaintext.length > 0) {
-                handleHostPlain(p, new String(ar.firstPlaintext, StandardCharsets.UTF_8));
-            }
-            while (p.open && !stopRequested && ROLE_HOST.equals(getGroupRole())) {
-                String msgLine = p.reader.readLine();
-                if (msgLine == null) break;
-                JSONObject env;
-                try { env = new JSONObject(msgLine); } catch (Exception bad) { continue; }
-                if (!"msg".equals(env.optString("type"))) continue;
-                String plain;
-                try {
-                    synchronized (p.cryptoLock) { plain = p.session.decryptText(env); }
-                } catch (Exception bad) { continue; }
-                handleHostPlain(p, plain);
-            }
+            Established e = establishIncoming(s);
+            p.reader = e.reader;
+            p.writer = new BufferedWriter(new OutputStreamWriter(e.out, StandardCharsets.UTF_8));
+            p.session = e.session;
+            p.id = e.senderId;
+            hostServePeer(p, e.plain);
         } catch (Exception ignored) {
         } finally {
             p.close();
             synchronized (lock) { hostPeers.remove(p.id, p); }
             changed();
+        }
+    }
+
+    private void hostServePeer(HostPeer p, String firstPlain) {
+        try { p.sock.setSoTimeout(0); } catch (Exception e) { return; }
+        if (firstPlain != null && !firstPlain.isEmpty()) handleHostPlain(p, firstPlain);
+        while (p.open && !stopRequested && ROLE_HOST.equals(getGroupRole())) {
+            String msgLine;
+            try {
+                msgLine = p.reader.readLine();
+            } catch (Exception e) {
+                break;
+            }
+            if (msgLine == null) break;
+            JSONObject env;
+            try { env = new JSONObject(msgLine); } catch (Exception bad) { continue; }
+            if (!"msg".equals(env.optString("type"))) continue;
+            String plain;
+            try {
+                synchronized (p.cryptoLock) { plain = p.session.decryptText(env); }
+            } catch (Exception bad) { continue; }
+            handleHostPlain(p, plain);
         }
     }
 
@@ -1489,6 +1894,7 @@ public final class BurrowCore {
             String nm = Invites.sanitizeName(js.optString("name", ""), "成员-" + Invites.shortId(p.id));
             String on = Invites.normalizeOnion(js.optString("onion", ""));
             if (!Invites.validOnion(on)) on = "";
+            String i2p = I2pSam.sanitizeDestination(js.optString("i2p", ""));
             boolean isNew;
             String oldName;
             JSONObject welcome = null;
@@ -1504,6 +1910,7 @@ public final class BurrowCore {
                     m.id = p.id;
                     m.name = nm;
                     if (!on.isEmpty()) m.onion = on;
+                    if (!i2p.isEmpty()) m.i2p = i2p;
                     if (old == null) group.members.add(m);
                     p.name = nm;
                     p.onion = on;
@@ -1618,7 +2025,9 @@ public final class BurrowCore {
         for (GroupMember m : group.members) {
             try {
                 JSONObject o = new JSONObject();
-                o.put("id", m.id); o.put("name", m.name); o.put("onion", m.onion == null ? "" : m.onion);
+                o.put("id", m.id); o.put("name", m.name);
+                o.put("onion", m.onion == null ? "" : m.onion);
+                o.put("i2p", m.i2p == null ? "" : m.i2p);
                 arr.put(o);
             } catch (Exception ignored) {}
         }
@@ -1652,6 +2061,8 @@ public final class BurrowCore {
             o.put("members", membersArrayLocked());
             o.put("history", historyArrayLocked());
             o.put("dms", new JSONArray());
+            String hi = getSelfI2p();
+            if (!hi.isEmpty()) o.put("hostI2p", hi);
         } catch (Exception ignored) {}
         return o;
     }
@@ -1679,6 +2090,7 @@ public final class BurrowCore {
     private void updateHostMemberLocked() {
         GroupMember me = findMemberLocked(myFpr);
         if (me != null && Invites.validOnion(selfOnion)) me.onion = selfOnion;
+        if (me != null && getSelfI2p() != null && !getSelfI2p().isEmpty()) me.i2p = getSelfI2p();
         if (Invites.validOnion(selfOnion)) group.hostOnion = selfOnion;
     }
 
@@ -1699,6 +2111,7 @@ public final class BurrowCore {
             c.name = Invites.sanitizeName(j.optString("name", ""), "联系人");
             String on = Invites.normalizeOnion(j.optString("onion", ""));
             c.onion = Invites.validOnion(on) ? on : "";
+            c.i2p = I2pSam.sanitizeDestination(j.optString("i2p", ""));
             contacts.put(id, c);
         }
     }
@@ -1711,6 +2124,7 @@ public final class BurrowCore {
                 JSONObject j = new JSONObject();
                 j.put("id", c.id); j.put("name", c.name);
                 j.put("onion", c.onion == null ? "" : c.onion);
+                j.put("i2p", c.i2p == null ? "" : c.i2p);
                 arr.put(j);
             }
             o.put("contacts", arr);
@@ -1799,6 +2213,7 @@ public final class BurrowCore {
             o.put("useBridge", false);
             if (ROLE_JOIN.equals(group.role)) {
                 o.put("onion", group.hostOnion);
+                o.put("i2p", group.hostI2p == null ? "" : group.hostI2p);
                 o.put("fpr", group.hostFpr);
             }
             writeJsonAtomic(new File(dir, "group_role.json"), o);
@@ -1819,6 +2234,7 @@ public final class BurrowCore {
                     if (ROLE_JOIN.equals(r)) {
                         String on = Invites.normalizeOnion(role.optString("onion", ""));
                         group.hostOnion = Invites.validOnion(on) ? on : "";
+                        group.hostI2p = I2pSam.sanitizeDestination(role.optString("i2p", ""));
                         String f = Invites.normalizeFpr(role.optString("fpr", ""));
                         group.hostFpr = f == null ? "" : f;
                         group.members.addAll(loadJsonMembers(role.optJSONArray("members")));
@@ -1835,6 +2251,7 @@ public final class BurrowCore {
         if (!ROLE_JOIN.equals(role) && !ROLE_HOST.equals(role)) return;
         group.role = role;
         group.hostOnion = Invites.normalizeOnion(o.optString("hostOnion", ""));
+        group.hostI2p = I2pSam.sanitizeDestination(o.optString("hostI2p", ""));
         String hf = Invites.normalizeFpr(o.optString("hostFpr", ""));
         group.hostFpr = hf == null ? "" : hf;
         group.myGroupName = Invites.sanitizeName(o.optString("myGroupName", ""), "成员");
@@ -1880,6 +2297,7 @@ public final class BurrowCore {
             m.name = Invites.sanitizeName(j.optString("name", ""), "成员");
             String on = Invites.normalizeOnion(j.optString("onion", ""));
             m.onion = Invites.validOnion(on) ? on : "";
+            m.i2p = I2pSam.sanitizeDestination(j.optString("i2p", ""));
             if (!m.id.isEmpty()) out.add(m);
         }
         return out;
@@ -1890,6 +2308,7 @@ public final class BurrowCore {
             JSONObject o = new JSONObject();
             o.put("role", group.role);
             o.put("hostOnion", group.hostOnion == null ? "" : group.hostOnion);
+            o.put("hostI2p", group.hostI2p == null ? "" : group.hostI2p);
             o.put("hostFpr", group.hostFpr == null ? "" : group.hostFpr);
             o.put("myGroupName", group.myGroupName == null ? "" : group.myGroupName);
             o.put("hostName", group.hostName == null ? "" : group.hostName);
@@ -1897,7 +2316,9 @@ public final class BurrowCore {
             JSONArray ms = new JSONArray();
             for (GroupMember m : group.members) {
                 JSONObject j = new JSONObject();
-                j.put("id", m.id); j.put("name", m.name); j.put("onion", m.onion == null ? "" : m.onion);
+                j.put("id", m.id); j.put("name", m.name);
+                j.put("onion", m.onion == null ? "" : m.onion);
+                j.put("i2p", m.i2p == null ? "" : m.i2p);
                 ms.put(j);
             }
             o.put("members", ms);
