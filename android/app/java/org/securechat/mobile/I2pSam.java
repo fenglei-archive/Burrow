@@ -24,7 +24,7 @@ import java.util.UUID;
  *
  * 当前由 Burrow 内置 i2pd 在本机提供内部 SAM 桥（默认 127.0.0.1:17656）。
  * 只实现 STREAM 会话：一个持久目的地址 + 接受入站流 + 发起的出站流。
- * 这是 v11 alpha 的私聊备用收件箱；群聊仍走 Tor。
+ * I2P 与 Tor 是平级通道；私聊和群聊都可以使用任一通道，任一路可用即可连接。
  */
 public final class I2pSam {
     private static final String ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
