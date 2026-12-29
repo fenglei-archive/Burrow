@@ -54,5 +54,9 @@ fi
 test -f windows-runtime/jre/bin/javaw.exe
 test -f windows-runtime/tor-bundle/tor/tor.exe
 test -f windows-runtime/tor-bundle/data/geoip
+if [ ! -f windows-runtime/i2p/i2pd.exe ]; then
+  bash scripts/fetch-i2p-runtime.sh
+fi
+test -f windows-runtime/i2p/i2pd.exe
 echo "Windows runtime ready:"
-du -sh windows-runtime/jre windows-runtime/tor-bundle
+du -sh windows-runtime/jre windows-runtime/tor-bundle windows-runtime/i2p
