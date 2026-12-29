@@ -15,13 +15,14 @@
 | 平台 | 产品 | 当前版本 | 下载 |
 |---|---|---|---|
 | Android | Burrow | **11.2.0** | [APK](https://github.com/fenglei-archive/Burrow/releases/download/v11.2.0/Burrow-v11.2.0.apk) |
-| Windows 10/11 x64 | burrowin | 0.1.0 | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.1.0/burrowin-v0.1.0-win64.zip) |
+| Windows 10/11 x64 | burrowin | **0.2.0** | [win64 zip](https://github.com/fenglei-archive/Burrow/releases/download/burrowin-v0.2.0/burrowin-v0.2.0-win64.zip) |
 
 - Android 10.0.14 起内置更新器：设置 → 检查更新；使用签名更新清单校验。11.2.0 起启动时检查稳定版，发现更新后强制弹窗。
 - 更新通道：测试/小版本发布为 GitHub Pre-release，不在 App 内弹更新；正式 Release 在主页强制更新。已安装的旧二进制只能显示自身已有的普通更新提示。
 - 全部历史版本：[Releases](https://github.com/fenglei-archive/Burrow/releases)
 - 完整更新日志：[CHANGELOG.md](CHANGELOG.md)
 - v11.2.0 更新介绍：[RELEASE_NOTES_v11.2.0.md](RELEASE_NOTES_v11.2.0.md)
+- burrowin 0.2.0（Windows）更新介绍：[RELEASE_NOTES_v0.2.0.md](RELEASE_NOTES_v0.2.0.md)
 - v11.1.0 更新介绍：[RELEASE_NOTES_v11.1.0.md](RELEASE_NOTES_v11.1.0.md)
 - 上一个正式版 v11.0.0 更新介绍：[RELEASE_NOTES_v11.0.0.md](RELEASE_NOTES_v11.0.0.md)
 
@@ -39,6 +40,18 @@
 - **强制更新**：启动时检查稳定版，发现更新后显示不可关闭的强制更新弹窗；安装 11.2.0 后未来正式版沿用此规则。
 
 完整说明、安全边界和升级注意事项见 [RELEASE_NOTES_v11.2.0.md](RELEASE_NOTES_v11.2.0.md)。
+
+## burrowin 0.2.0 更新亮点
+
+基于 Burrow Android 11.2.0 同步 Windows 桌面端：
+
+- 私聊长连接复用、按联系人并行 outbox、稳定 ID 去重和发送中状态
+- Tor / I2P 自动双通道；Windows 包内置 i2pd 3.0.0，设置中可独立重启
+- 私聊、群聊和图片均支持 I2P；名片/邀请/名册携带 I2P 地址
+- 与 Android 相同的图片压缩、45000 字符分块和合并显示
+- 设置、联系人、群组、home 页面适配 I2P 地址与状态
+
+已知限制：Windows 真机 GUI/Tor/i2pd 尚未验证；未接 SQLCipher、自动强制更新和离线中继。
 
 ## 特性
 
