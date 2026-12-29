@@ -23,6 +23,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -43,6 +45,12 @@ public final class Updater {
     private static boolean scheduled;
     private static volatile Info pendingUpdate;
     private static volatile PromptListener promptListener;
+    private static volatile int torSocksPort = -1;
+
+    /** 由 GroupController 在 Tor 就绪/停止时更新；更新器优先走这条同机 SOCKS 通道。 */
+    public static void setTorSocksPort(int port) {
+        torSocksPort = port > 0 ? port : -1;
+    }
 
     private Updater() {}
 
@@ -139,9 +147,40 @@ public final class Updater {
     }
 
     private static byte[] fetch(String url, int maxBytes, ProgressCallback progress) throws Exception {
+        int proxyPort = torSocksPort;
+        if (proxyPort > 0) {
+            try {
+                return fetchWithProxy(url, maxBytes, progress, proxyPort);
+            } catch (Throwable torError) {
+                try {
+                    return fetchWithProxy(url, maxBytes, progress, -1);
+                } catch (Throwable directError) {
+                    throw new Exception("更新源连接失败：Tor " + safeError(torError)
+                            + "；直连 " + safeError(directError));
+                }
+            }
+        }
+        return fetchWithProxy(url, maxBytes, progress, -1);
+    }
+
+    private static String safeError(Throwable e) {
+        if (e == null) return "未知错误";
+        String s = e.getMessage();
+        return s == null || s.isEmpty() ? e.toString() : s;
+    }
+
+    private static byte[] fetchWithProxy(String url, int maxBytes, ProgressCallback progress,
+                                         int proxyPort) throws Exception {
         URL current = new URL(url);
         for (int hops = 0; hops < 6; hops++) {
-            HttpURLConnection c = (HttpURLConnection) current.openConnection();
+            HttpURLConnection c;
+            if (proxyPort > 0) {
+                Proxy proxy = new Proxy(Proxy.Type.SOCKS,
+                        new InetSocketAddress("127.0.0.1", proxyPort));
+                c = (HttpURLConnection) current.openConnection(proxy);
+            } else {
+                c = (HttpURLConnection) current.openConnection();
+            }
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(15000);
             c.setReadTimeout(30000);
@@ -189,7 +228,6 @@ public final class Updater {
         throw new Exception("重定向过多");
     }
 
-    /** 后台线程拉取清单，回调切回主线程。 */
     public static void check(Context context, CheckCallback cb) {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
