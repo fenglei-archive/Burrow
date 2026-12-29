@@ -1,3 +1,7 @@
+## Burrow v11 alpha.26（11.0.0-alpha.26，预发布）
+
+Burrow v11 alpha.26：主机新群聊消息生成群密钥 AEAD 加密、Ed25519 签名的 Event 并写入 events；链尾从数据库恢复。历史未回填，成员尚未同步解密，旧群聊仍为主路径。
+
 ## Burrow v11 alpha.25（11.0.0-alpha.25，预发布）
 
 Burrow v11 alpha.25：群密钥通过加密 welcome 分发并持久化；新增 GroupMessageCrypto/HostEventChain（测试 472）。事件生成与同步尚未接入；群密钥当前为应用私有明文文件。
