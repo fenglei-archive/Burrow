@@ -41,6 +41,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -90,6 +91,9 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private String chatPeer = "";   // 群聊为空，私聊为对方指纹
     private String tab = "messages";
     private boolean settingsOpen = false;
+    private String currentScreenKey = "";
+    private int pendingRestoreScrollY = -1;
+    private String pendingRestoreKey = "";
 
     private FrameLayout content;
     private LinearLayout bottomNav;
@@ -704,6 +708,9 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private void showCurrentScreen() {
         if (content == null || bottomNav == null) return;
         if (inChat) {
+            currentScreenKey = "chat";
+            pendingRestoreScrollY = -1;
+            pendingRestoreKey = "";
             bottomNav.setVisibility(View.GONE);
             content.removeAllViews();
             View v = buildChatScreen();
@@ -713,6 +720,19 @@ public class MainActivity extends Activity implements GroupController.Listener {
             return;
         }
         bottomNav.setVisibility(View.VISIBLE);
+        String targetKey = settingsOpen ? "settings"
+                : ("contacts".equals(tab) ? "contacts"
+                : ("profile".equals(tab) ? "profile" : "messages"));
+        int savedScrollY = 0;
+        View old = content.getChildAt(0);
+        if (targetKey.equals(currentScreenKey) && old instanceof ScrollView) {
+            savedScrollY = targetKey.equals(pendingRestoreKey) && pendingRestoreScrollY >= 0
+                    ? pendingRestoreScrollY : old.getScrollY();
+        } else {
+            pendingRestoreScrollY = -1;
+            pendingRestoreKey = "";
+        }
+        currentScreenKey = targetKey;
         content.removeAllViews();
         View v;
         if (settingsOpen) {
@@ -726,6 +746,29 @@ public class MainActivity extends Activity implements GroupController.Listener {
         }
         content.addView(v, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (v instanceof ScrollView && savedScrollY > 0) {
+            final ScrollView sv = (ScrollView) v;
+            final int y = savedScrollY;
+            final String key = targetKey;
+            pendingRestoreScrollY = y;
+            pendingRestoreKey = key;
+            sv.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    sv.getViewTreeObserver().removeOnPreDrawListener(this);
+                    if (key.equals(currentScreenKey)) {
+                        sv.scrollTo(0, y);
+                        if (key.equals(pendingRestoreKey) && pendingRestoreScrollY == y) {
+                            pendingRestoreScrollY = -1;
+                            pendingRestoreKey = "";
+                        }
+                    }
+                    return true;
+                }
+            });
+        } else if (savedScrollY == 0) {
+            pendingRestoreScrollY = -1;
+            pendingRestoreKey = "";
+        }
         rebuildBottomNav();
         if (!settingsOpen && "messages".equals(tab)) maybeShowPendingUpdatePrompt();
     }
@@ -827,7 +870,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
         String mode = controller.getMode();
         boolean solo = "solo".equals(mode);
         switch (status) {
-            case "tor": return "正在启动 Tor 并等待引导…（首次可能需几分钟）";
+            case "tor": return "正在启动节点，等待 Tor / I2P 任一通道就绪…";
             case "waiting":
                 if (solo) return "个人私聊已在线，等待消息…";
                 return "host".equals(mode) ? "群组已开启，等待成员加入…" : "群聊已就绪";
@@ -837,6 +880,32 @@ public class MainActivity extends Activity implements GroupController.Listener {
             case "error": return "出错";
             default: return "空闲";
         }
+    }
+
+    private LinearLayout.LayoutParams channelLp(boolean right) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        if (right) lp.leftMargin = dp(4);
+        else lp.rightMargin = dp(4);
+        return lp;
+    }
+
+    private TextView channelPill(String name, String status, boolean ready, int readyColor) {
+        String s = status == null ? "" : status;
+        int color;
+        if (ready) color = readyColor;
+        else if (s.contains("失败") || s.contains("出错")) color = p.pillErr;
+        else if (s.contains("启动") || s.contains("重试") || s.contains("连接中")) color = p.pillWarn;
+        else color = p.pillIdle;
+        TextView tv = new TextView(this);
+        tv.setText(name + "  " + (s.isEmpty() ? "未启动" : s));
+        tv.setTextSize(12);
+        tv.setTextColor(p.text);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(rounded(color, 18));
+        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        return tv;
     }
 
     private LinearLayout buildStatusCard() {
@@ -858,6 +927,16 @@ public class MainActivity extends Activity implements GroupController.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         c.addView(row);
 
+        LinearLayout channels = new LinearLayout(this);
+        channels.setOrientation(LinearLayout.HORIZONTAL);
+        channels.setGravity(Gravity.CENTER_VERTICAL);
+        channels.addView(channelPill("Tor", controller.getTorChannelStatus(),
+                controller.isTorChannelReady(), p.pillOk), channelLp(false));
+        channels.addView(channelPill("I2P", controller.getI2pChannelStatus(),
+                controller.isI2pChannelReady(), p.pillOk), channelLp(true));
+        c.addView(channels, matchWrap(10));
+        c.addView(hintText("Tor / I2P 平级并行，谁先连通就用谁；两者互为回退。"), matchWrap(6));
+
         String mode = controller.getMode();
         String modeText;
         if ("host".equals(mode)) modeText = "群主节点";
@@ -877,6 +956,10 @@ public class MainActivity extends Activity implements GroupController.Listener {
             TextView joinGroup = outlineButton("加入别人的群聊", p.text,
                     v -> confirmSwitchToGroup(false));
             c.addView(joinGroup, matchWrap(6));
+        }
+        String torOnion = controller.getMyOnion();
+        if (torOnion != null && !torOnion.isEmpty()) {
+            c.addView(hintText("Tor 地址：" + torOnion), matchWrap(6));
         }
         String i2pB32 = controller.getMyI2pB32();
         if (i2pB32 != null && !i2pB32.isEmpty()) {
