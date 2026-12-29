@@ -1,4 +1,4 @@
-burrowin 0.2.0 — Windows 10/11 x64 自包含发行包
+burrowin 0.2.1 — Windows 10/11 x64 自包含发行包
 ==================================================
 
 一、这是什么
@@ -38,7 +38,7 @@ burrowin 是 Burrow 的独立桌面客户端（小写产品名 burrowin），使
 
 三、快速开始
 ------------
-1. 将整个 zip 解压到一个普通文件夹（例如 D:\Apps\burrowin-v0.2.0-win64）。
+1. 将整个 zip 解压到一个普通文件夹（例如 D:\Apps\burrowin-v0.2.1-win64）。
    不要在 zip 预览窗口里直接运行，也不要只复制 burrowin.jar 一个文件。
 2. 双击 burrowin.bat。程序启动后会在任务栏出现 burrowin 窗口。
    也可以双击 run.bat，效果相同。
@@ -82,7 +82,7 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
   本包自带 lyrebird.exe（obfs4 传输插件），配置示例（把路径替换为你的解压路径）：
 
       UseBridges 1
-      ClientTransportPlugin obfs4 exec D:\Apps\burrowin-v0.2.0-win64\tor\pluggable_transports\lyrebird.exe
+      ClientTransportPlugin obfs4 exec D:\Apps\burrowin-v0.2.1-win64\tor\pluggable_transports\lyrebird.exe
       Bridge obfs4 192.0.2.10:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=REPLACE_WITH_BRIDGE_CERT iat-mode=0
 
   桥接地址（Bridge 行）需要从 https://bridges.torproject.org/ 或 Tor 官方渠道获取；
@@ -111,7 +111,7 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
 • “检查更新”只是用系统默认浏览器打开更新页面，不自动下载或安装。浏览器访问更新站点时，
   该站点会收到正常的浏览器请求信息；burrowin 本身不上传数据。
 
-七、已知限制（0.2.0）
+七、已知限制（0.2.1）
 --------------------
 • 本构建在 Linux 环境交叉编译和打包，使用无头协议测试验证了加解密、SOCKS5、私聊/群聊流程和假 SAM 的 I2P 流程；
   未在真实 Windows 10/11 机器上运行过 GUI、Tor、i2pd 和系统托盘。请测试者重点验证启动、Tor/I2P 引导、
@@ -127,7 +127,7 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
 八、排障
 --------
 • 窗口没出现或想查看错误：在解压目录打开命令提示符，运行 burrowin-debug.bat；启动失败时窗口会保留错误码。
-  也可以运行 `burrowin.bat --version` 检查 Java/包是否完整（应输出 burrowin 0.2.0）。
+  也可以运行 `burrowin.bat --version` 检查 Java/包是否完整（应输出 burrowin 0.2.1）。
 • 一直“正在启动 Tor…”：检查 %APPDATA%\burrowin\tor\tor-stdout.log 是否有 “Bootstrapped 100%”。
   若网络封锁，按第五节配置桥接；确认防火墙允许 tor.exe 访问网络。
 • 提示“地址被占用”：上一次 burrowin 可能仍在运行（检查任务管理器/托盘），或者端口被其他程序占用，
@@ -139,15 +139,15 @@ MSIX 打包，见 RELEASE-NOTES.md 与 MSIX-STORE-CHECKLIST.md；本包不是已
 
 九、校验
 --------
-zip 同级目录会发布 SHA256SUMS-0.2.0.txt。PowerShell 校验示例：
+zip 同级目录会发布 SHA256SUMS-0.2.1.txt。PowerShell 校验示例：
 
-    Get-FileHash .\burrowin-v0.2.0-win64.zip -Algorithm SHA256
+    Get-FileHash .\burrowin-v0.2.1-win64.zip -Algorithm SHA256
 
-输出应与 SHA256SUMS-0.2.0.txt 中对应行一致。该文件与 zip 同级发布，列出 zip、jar、libs 的校验值。
+输出应与 SHA256SUMS-0.2.1.txt 中对应行一致。该文件与 zip 同级发布，列出 zip、jar、libs 的校验值。
 
 十、版本与第三方
 ----------------
-burrowin 0.2.0
+burrowin 0.2.1
 JRE：Eclipse Temurin 17.0.21.1+2（GPLv2 + Classpath Exception）
 Tor：Tor Expert Bundle 16.0.4 for Windows x86_64（tor.exe 及随附组件；许可见 tor\docs）
 FlatLaf 3.5.4（Apache-2.0）
