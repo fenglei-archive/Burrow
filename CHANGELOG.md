@@ -1,3 +1,7 @@
+## Burrow v11 alpha.15（11.0.0-alpha.15，预发布）
+
+Burrow v11 alpha.15：私聊发送 outbox 数据库化；pending/failed 跨重启恢复，JSON outbox 仅作迁移兜底；稳定 outbox id 去重，发送成功标记 done。旧 JSON 仍保留；群消息发送队列和多会话运行时后续。
+
 ## Burrow v11 alpha.14（11.0.0-alpha.14，预发布）
 
 Burrow v11 alpha.14：群成员 welcome history 写入 live_messages 并按签名去重；成员连接前从新库恢复本地群历史，welcome 到达后合并。
