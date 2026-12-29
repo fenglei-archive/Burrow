@@ -1,3 +1,7 @@
+## Burrow v11 alpha.12（11.0.0-alpha.12，预发布）
+
+Burrow v11 alpha.12：修复迁移完成后到实时镜像启用前产生的私聊/群主历史消息缺口；启动时按稳定签名补齐到 live_messages，避免切换到数据库读取时丢消息。
+
 ## Burrow v11 alpha.11（11.0.0-alpha.11，预发布）
 
 Burrow v11 alpha.11：当前群聊的新消息实时镜像进 live_messages，conversations 增加群会话；本地会话库合并显示旧迁移群消息和新群消息。旧 JSON 仍是群聊当前读取来源，群聊读取切换、outbox 和多会话运行时下一阶段。
