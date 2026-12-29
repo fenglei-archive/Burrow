@@ -1,3 +1,7 @@
+## Burrow v11 alpha.11（11.0.0-alpha.11，预发布）
+
+Burrow v11 alpha.11：当前群聊的新消息实时镜像进 live_messages，conversations 增加群会话；本地会话库合并显示旧迁移群消息和新群消息。旧 JSON 仍是群聊当前读取来源，群聊读取切换、outbox 和多会话运行时下一阶段。
+
 ## Burrow v11 alpha.10（11.0.0-alpha.10，预发布）
 
 Burrow v11 alpha.10：迁移完成后私聊从新数据库恢复（all_messages），迁移未完成回退 JSON；旧 JSON 继续保存 outbox 并作备份；群消息和多群网络运行时下一阶段接入。
