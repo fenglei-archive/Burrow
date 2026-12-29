@@ -122,6 +122,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private Updater.Info pendingUpdatePrompt;
     private boolean updateDialogShowing;
     private Updater.Info forceUpdateInfo;
+    private boolean updateCheckedWithTor;
     private Dialog forceUpdateDialog;
     private boolean forceUpdateChecking;
     private boolean pendingInstallForced;
@@ -194,6 +195,10 @@ public class MainActivity extends Activity implements GroupController.Listener {
         } else {
             showCurrentScreen();
             maybeShowForceUpdateDialog();
+            if (!updateCheckedWithTor && controller != null && controller.isTorChannelReady()) {
+                updateCheckedWithTor = true;
+                checkForcedUpdateOnStartup();
+            }
         }
     }
 
