@@ -1,3 +1,7 @@
+## Burrow v11 alpha.24（11.0.0-alpha.24，预发布）
+
+Burrow v11 alpha.24：SQLite 升级前尽量备份 DB/WAL/SHM；会话切换时旧 worker 未退出会保留引用，避免线程重叠。多群并发和真实副本同步仍未接入。
+
 ## Burrow v11 alpha.23（11.0.0-alpha.23，预发布）
 
 Burrow v11 alpha.23：设置新增只读“本地数据库自检”，展示 schema 与 sessions/conversations/events/outbox 等计数及 all_messages 视图状态。多群并发、多副本真实网络接入和正式版测试仍未完成。
