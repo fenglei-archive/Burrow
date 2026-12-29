@@ -1,5 +1,19 @@
 # Burrow 更新日志
 
+## burrowin 0.2.0（Windows 桌面版，2026-12-29）
+
+从 **burrowin 0.1.0** 到 **0.2.0**，以 Android 11.2.0 为基准补齐桌面端：
+
+- 私聊长连接复用、按联系人并行 outbox、15 秒超时、稳定 ID 去重和发送中状态
+- I2P SAM 私聊/群聊和 Tor 回退；Windows 包内置 i2pd 3.0.0
+- 群成员、名片、群邀请和 welcome/roster 同步 I2P 地址
+- 图片消息 JPEG 压缩、45000 字符分块、合并显示和发送状态
+- 设置页 I2P 开关、SAM 地址/端口、独立重启 I2P
+- 已验证：协议 83、loopback 62、假 SAM I2P 17、UI/图片 25
+- 已知限制：Windows 真机未验证；未接 SQLCipher、自动强制更新和离线中继
+
+完整说明见 [RELEASE_NOTES_v0.2.0.md](RELEASE_NOTES_v0.2.0.md)。
+
 ## Burrow 11.2.0（2026-12-29，正式版）
 
 从 **v11.1.0** 到 **v11.2.0**。完整发行说明见
