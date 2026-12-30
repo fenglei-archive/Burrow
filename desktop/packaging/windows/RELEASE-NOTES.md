@@ -1,14 +1,14 @@
-# burrowin 0.2.3 发布说明
+# burrowin 0.2.4 发布说明
 
 - 发布日期：2026-12-29
 - 产品名：burrowin（Windows 10/11 x64 桌面客户端）
-- 发行包：`burrowin-v0.2.3-win64.zip`
-- 版本号：`0.2.3`
+- 发行包：`burrowin-v0.2.4-win64.zip`
+- 版本号：`0.2.4`
 - 对应 Android：Burrow 11.2.0
 
 ## 这一版
 
-burrowin 0.2.3 以 Android 11.2.0 的协议与可靠性实现为基准，补齐桌面端最影响日常聊天的部分。
+burrowin 0.2.4 以 Android 11.2.0 的协议与可靠性实现为基准，补齐桌面端最影响日常聊天的部分。
 
 ### 私聊可靠性
 
@@ -44,17 +44,24 @@ burrowin 0.2.3 以 Android 11.2.0 的协议与可靠性实现为基准，补齐�
 - 发现新版本后提示下载并更新；下载 zip 后读取同 Release 的 SHA256SUMS 并校验
 - 解压到数据目录，退出前生成临时 `cmd` 脚本；脚本等待旧进程退出后替换安装目录并重启 `burrowin.bat`
 - 启动 6 秒后会自动静默检查一次；没有新版本时不打扰
-- 不替代 Windows 签名安装器，更新依赖 GitHub Release 资产；首次从 0.2.0 升级到 0.2.3 需要手动下载，之后才进入自动更新链
+- 不替代 Windows 签名安装器，更新依赖 GitHub Release 资产；首次从 0.2.0 升级到 0.2.4 需要手动下载，之后才进入自动更新链
 
 ## EXE 与安装包
 
 - 便携包新增 `burrowin.exe`：原生 Windows EXE 启动器，双击后无控制台启动内置 JRE
-- 新增 `burrowin-v0.2.3-win64-setup.exe`：NSIS 安装程序
+- 新增 `burrowin-v0.2.4-win64-setup.exe`：NSIS 安装程序
   - 默认安装到 `%LOCALAPPDATA%\Programs\burrowin`
   - 创建开始菜单和桌面快捷方式
   - 提供卸载程序，卸载时保留 `%APPDATA%\burrowin` 用户数据
 - 便携 zip 仍可解压后直接运行；`burrowin.bat` 保留为兼容入口
 - 自动更新仍下载 zip、校验 SHA-256 并替换安装目录
+
+## 0.2.4 更新
+
+- Windows 更新检查与 zip 下载优先使用当前 Tor 的本地 SOCKS 端口
+- Tor 不可用或失败时自动回退直连
+- Tor 就绪后自动补查一次更新，覆盖启动时节点尚未就绪的情况
+- 保留 SHA256SUMS 校验、自动替换安装目录和旧版本回滚
 
 ## 验证
 
