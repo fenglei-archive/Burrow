@@ -1,16 +1,16 @@
-# Burrow Android 11.2.3
+# Burrow Android 11.2.4
 
 Burrow Android 客户端源码。无账号、端到端加密、内置 Tor 与 I2P 的自托管聊天应用。
 
 - 包名：`org.securechat.mobile`
-- 版本：`11.2.3`（versionCode `1233`）
+- 版本：`11.2.4`（versionCode `1234`）
 - 最低系统：Android 8.0（API 26）
 - 架构：`arm64-v8a`
 - 许可证：GPL-3.0（项目根目录 [LICENSE](../LICENSE)）
 
 ## 文档
 
-- [v11.2.3 发行说明](../RELEASE_NOTES_v11.2.3.md)
+- [v11.2.4 发行说明](../RELEASE_NOTES_v11.2.4.md)
 - [构建说明](docs/BUILDING.md)
 - [更新日志](CHANGELOG.md)
 - [社区协议架构](docs/COMMUNITY_ARCHITECTURE.md)
@@ -36,7 +36,7 @@ build.sh      无 Gradle 构建脚本
 ```bash
 cd android
 BURROW_KEYSTORE_PASS='<你的签名口令>' \
-  bash build.sh 11.2.3 1233 Burrow-v11.2.3.apk
+  bash build.sh 11.2.4 1234 Burrow-v11.2.4.apk
 ```
 
 构建脚本不会从仓库读取发布签名私钥；发布签名材料由维护者单独保管。
