@@ -11,6 +11,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -38,6 +40,13 @@ public final class Updater {
             this.version = version; this.tag = tag; this.zipUrl = zipUrl;
             this.sumsUrl = sumsUrl; this.notes = notes == null ? "" : notes;
         }
+    }
+
+    private static volatile int torSocksPort = -1;
+
+    /** BurrowCore 在 Tor 就绪后写入本地 SOCKS 端口；更新检查与 zip 下载优先走 Tor。 */
+    public static void setTorSocksPort(int port) {
+        torSocksPort = port > 0 ? port : -1;
     }
 
     private Updater() {}
@@ -162,9 +171,39 @@ public final class Updater {
     }
 
     private static byte[] fetch(String url, int maxBytes, Progress progress) throws Exception {
+        int port = torSocksPort;
+        if (port > 0) {
+            try {
+                return fetchWithProxy(url, maxBytes, progress, port);
+            } catch (Throwable torErr) {
+                try {
+                    return fetchWithProxy(url, maxBytes, progress, -1);
+                } catch (Throwable directErr) {
+                    throw new Exception("更新源连接失败：Tor " + errText(torErr)
+                            + "；直连 " + errText(directErr));
+                }
+            }
+        }
+        return fetchWithProxy(url, maxBytes, progress, -1);
+    }
+
+    private static String errText(Throwable e) {
+        String m = e == null ? "" : e.getMessage();
+        return m == null || m.isEmpty() ? String.valueOf(e) : m;
+    }
+
+    private static byte[] fetchWithProxy(String url, int maxBytes, Progress progress,
+                                         int socksPort) throws Exception {
         URL current = new URL(url);
         for (int hop = 0; hop < 6; hop++) {
-            HttpURLConnection c = (HttpURLConnection) current.openConnection();
+            HttpURLConnection c;
+            if (socksPort > 0) {
+                Proxy proxy = new Proxy(Proxy.Type.SOCKS,
+                        new InetSocketAddress("127.0.0.1", socksPort));
+                c = (HttpURLConnection) current.openConnection(proxy);
+            } else {
+                c = (HttpURLConnection) current.openConnection();
+            }
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(15000);
             c.setReadTimeout(60000);
