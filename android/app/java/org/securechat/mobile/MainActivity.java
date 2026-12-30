@@ -2936,15 +2936,23 @@ public class MainActivity extends Activity implements GroupController.Listener {
         status.setTextSize(13);
         status.setTextColor(p.muted);
         status.setLineSpacing(dp(2), 1f);
+        status.setPadding(0, 0, 0, dp(4));
         String notes = info.notes == null || info.notes.trim().isEmpty()
                 ? "（无更新说明）" : info.notes.trim();
-        if (notes.length() > 700) {
-            notes = notes.substring(0, 700) + "\n…";
+        if (notes.length() > 500) {
+            notes = notes.substring(0, 500) + "\n…";
         }
         status.setText("当前版本 V" + installedVersionName()
                 + "，最新稳定版 V" + info.versionName + " 已发布。\n\n"
                 + notes + "\n\n此版本要求更新后才能继续使用。");
-        d.box.addView(status, matchWrap(8));
+        int maxNoteHeight = Math.max(dp(120),
+                getResources().getDisplayMetrics().heightPixels * 38 / 100);
+        MaxHeightScrollView noteScroll = new MaxHeightScrollView(this, maxNoteHeight);
+        noteScroll.setFillViewport(false);
+        noteScroll.setVerticalScrollBarEnabled(true);
+        noteScroll.addView(status, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        d.box.addView(noteScroll, matchWrap(8));
 
         final ProgressBar progress = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -2954,6 +2962,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
 
         final boolean[] downloading = new boolean[]{false};
         final TextView install = filledButton("立即更新", p.accent, p.onAccent);
+        install.setMinWidth(dp(96));
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -3366,6 +3375,19 @@ public class MainActivity extends Activity implements GroupController.Listener {
 
     private interface DialogAction {
         boolean run();
+    }
+
+    /** 限制最大高度的 ScrollView，用于更新说明，保证底部按钮始终可见。 */
+    private static class MaxHeightScrollView extends ScrollView {
+        final int maxHeight;
+        MaxHeightScrollView(Context context, int maxHeight) {
+            super(context);
+            this.maxHeight = maxHeight;
+        }
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int limit = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec, limit);
+        }
     }
 
     private static class Dlg {
