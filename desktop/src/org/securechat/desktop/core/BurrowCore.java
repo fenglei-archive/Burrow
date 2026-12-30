@@ -52,7 +52,7 @@ import java.util.UUID;
  * transport, same crypto kernel and inner JSON schema.
  */
 public final class BurrowCore {
-    public static final String VERSION = "0.2.3";
+    public static final String VERSION = "0.2.4";
     public static final String ROLE_JOIN = "join";
     public static final String ROLE_HOST = "host";
     public static final int GROUP_PORT = 9000;
@@ -249,6 +249,7 @@ public final class BurrowCore {
         for (Socket s : new ArrayList<>(liveInboxSockets)) closeQuietly(s);
         liveInboxSockets.clear();
         if (tor != null) tor.stop();
+        Updater.setTorSocksPort(-1);
         stopI2p();
         joinConnected = false;
         synchronized (outboxWake) { outboxWake.notifyAll(); }
@@ -363,6 +364,7 @@ public final class BurrowCore {
             synchronized (lock) {
                 selfOnion = onion;
                 torReady = true;
+                Updater.setTorSocksPort(tor.socksPort());
                 if (ROLE_HOST.equals(group.role)) {
                     updateHostMemberLocked();
                     saveGroupStateLocked();
@@ -378,6 +380,7 @@ public final class BurrowCore {
     public void restartTor() {
         if (tor == null) return;
         torReady = false;
+        Updater.setTorSocksPort(-1);
         tor.start(settings.torExecutable, localGroupPort, localInboxPort, settings.extraTorrc);
         changed();
     }
