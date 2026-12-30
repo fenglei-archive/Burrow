@@ -126,6 +126,9 @@ public class MainActivity extends Activity implements GroupController.Listener {
     private Dialog forceUpdateDialog;
     private boolean forceUpdateChecking;
     private boolean pendingInstallForced;
+    private boolean uiRefreshPending;
+    private String lastScreenSignature = "";
+    private final Handler uiRefreshHandler = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -189,17 +192,70 @@ public class MainActivity extends Activity implements GroupController.Listener {
     @Override
     public void onChanged() {
         if (isFinishing() || isDestroyed()) return;
+        if (uiRefreshPending) return;
+        uiRefreshPending = true;
+        uiRefreshHandler.postDelayed(() -> {
+            uiRefreshPending = false;
+            if (isFinishing() || isDestroyed()) return;
+            doUiChanged();
+        }, 120L);
+    }
+
+    private void doUiChanged() {
         attemptPendingOpen();
         if (inChat) {
+            lastScreenSignature = "";
             renderChat();
-        } else {
-            showCurrentScreen();
-            maybeShowForceUpdateDialog();
-            if (!updateCheckedWithTor && controller != null && controller.isTorChannelReady()) {
-                updateCheckedWithTor = true;
-                checkForcedUpdateOnStartup();
-            }
+            return;
         }
+        String key = targetScreenKey();
+        String sig = screenSignature();
+        if (!(key.equals(currentScreenKey) && sig.equals(lastScreenSignature))) {
+            lastScreenSignature = sig;
+            showCurrentScreen();
+        }
+        maybeShowForceUpdateDialog();
+        if (!updateCheckedWithTor && controller != null && controller.isTorChannelReady()) {
+            updateCheckedWithTor = true;
+            checkForcedUpdateOnStartup();
+        }
+    }
+
+    private String targetScreenKey() {
+        if (inChat) return "chat";
+        return settingsOpen ? "settings"
+                : ("contacts".equals(tab) ? "contacts"
+                : ("profile".equals(tab) ? "profile" : "messages"));
+    }
+
+    /** 当前非聊天页面的可见状态摘要；状态没变时不重建整页 ScrollView。 */
+    private String screenSignature() {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(targetScreenKey()).append('|');
+        sb.append(controller.getStatus()).append('|').append(controller.getMode()).append('|');
+        sb.append(controller.getError()).append('|');
+        sb.append(controller.getMyName()).append('|').append(controller.getMyId()).append('|');
+        sb.append(controller.getMyOnion()).append('|').append(controller.getMyI2pB32()).append('|');
+        sb.append(controller.getI2pStatus()).append('|');
+        sb.append(controller.getTorChannelStatus()).append('|').append(controller.isTorChannelReady()).append('|');
+        sb.append(controller.getI2pChannelStatus()).append('|').append(controller.isI2pChannelReady()).append('|');
+        sb.append(controller.getInviteOnion()).append('|').append(controller.getInviteFpr()).append('|');
+        sb.append(controller.getGroupInviteI2p()).append('|');
+        sb.append(controller.getTotalUnread()).append('|');
+        sb.append(controller.getMyAvatarSpec()).append('|');
+        sb.append(Prefs.i2pEnabled(this)).append('|').append(Prefs.useBridge(this)).append('|');
+        sb.append(Prefs.nickname(this)).append('|');
+        sb.append(sessionRegistrySummary()).append('|').append(sessionLibrarySummary()).append('|');
+        for (GroupController.Conversation c : controller.getConversations()) {
+            sb.append(c.key).append(',').append(c.name).append(',').append(c.lastText)
+                    .append(',').append(c.lastTime).append(',').append(c.unread)
+                    .append(',').append(c.lastFrom).append(';');
+        }
+        for (GroupController.MemberInfo m : controller.getPeopleList()) {
+            sb.append(m.id).append(',').append(m.name).append(',').append(m.onion)
+                    .append(',').append(m.avatar).append(';');
+        }
+        return sb.toString();
     }
 
     @Override
@@ -702,6 +758,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
         if (content == null || bottomNav == null) return;
         if (inChat) {
             currentScreenKey = "chat";
+            lastScreenSignature = "";
             pendingRestoreScrollY = -1;
             pendingRestoreKey = "";
             bottomNav.setVisibility(View.GONE);
@@ -713,9 +770,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
             return;
         }
         bottomNav.setVisibility(View.VISIBLE);
-        String targetKey = settingsOpen ? "settings"
-                : ("contacts".equals(tab) ? "contacts"
-                : ("profile".equals(tab) ? "profile" : "messages"));
+        String targetKey = targetScreenKey();
         int savedScrollY = 0;
         View old = content.getChildAt(0);
         if (targetKey.equals(currentScreenKey) && old instanceof ScrollView) {
@@ -762,6 +817,7 @@ public class MainActivity extends Activity implements GroupController.Listener {
             pendingRestoreScrollY = -1;
             pendingRestoreKey = "";
         }
+        lastScreenSignature = screenSignature();
         rebuildBottomNav();
         if (!settingsOpen && "messages".equals(tab)) maybeShowPendingUpdatePrompt();
     }
