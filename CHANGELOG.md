@@ -1,5 +1,14 @@
 # Burrow 更新日志
 
+## Burrow 11.2.4 / burrowin 0.2.4（2026-12-30，正式版）
+
+性能与稳定性改进：
+
+- Android 停止/切换会话不再等待 i2pd 端口释放；旧 worker 用 epoch 隔离；UI 刷新合并为 120ms 并跳过未变化页面的整页重建
+- Windows 更新检查与 zip 下载优先走 Tor SOCKS，失败回退直连；Tor 就绪后自动补查一次
+- Android 11.2.4：versionCode 1234；Windows 0.2.4：安装程序与便携包均已提供
+- 完整说明：[RELEASE_NOTES_v11.2.4.md](RELEASE_NOTES_v11.2.4.md) / [RELEASE_NOTES_v0.2.4.md](RELEASE_NOTES_v0.2.4.md)
+
 ## Burrow 11.2.3（2026-12-30，正式版热修复）
 
 修复检查更新与下载 APK 直连 GitHub 超时：
