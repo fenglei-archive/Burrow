@@ -365,6 +365,7 @@ public class GroupController {
     private I2pSam i2pClient;
     private volatile boolean i2pStarting;
     private volatile boolean i2pRouterStarted;
+    private volatile boolean i2pPortReleasing;
     private int i2pGeneration;
     private PreKeyStore activeStore;
     private volatile String i2pStatus = "未启用";
@@ -1266,7 +1267,7 @@ public class GroupController {
                 myName = name;
             }
             startI2pEarly(store);
-            waitAnyTransportReady();
+            waitAnyTransportReady(epoch);
             String selfOnion = torSocksPort > 0 ? readOnionHostname() : "";
             synchronized (lock) {
                 myOnion = selfOnion;
@@ -1283,7 +1284,7 @@ public class GroupController {
             startAuxThreads(store, epoch);
             Diag.log(app, "solo node ready " + selfOnion);
             postChanged();
-            while (!stopRequested) {
+            while (!stopRequested && runEpoch.get() == epoch) {
                 try {
                     Thread.sleep(500);
                 } catch (InterruptedException ie) {
@@ -1292,10 +1293,15 @@ public class GroupController {
             }
         } catch (Throwable e) {
             Diag.log(app, "runSolo EX " + Log.getStackTraceString(e));
-            if (!stopRequested) setError(safeMessage(e));
+            if (!stopRequested && runEpoch.get() == epoch) setError(safeMessage(e));
         } finally {
-            ServerSocket ib = inboxSock;
-            inboxSock = null;
+            ServerSocket ib = null;
+            synchronized (lock) {
+                if (runEpoch.get() == epoch) {
+                    ib = inboxSock;
+                    inboxSock = null;
+                }
+            }
             closeQuietly(ib);
             main.post(() -> {
                 if (runEpoch.get() == epoch) teardownTor();
@@ -1489,6 +1495,7 @@ public class GroupController {
             inbox = inboxSock;
             inboxSock = null;
             w = worker;
+            worker = null;
             plist = new ArrayList<>(peers);
             peers.clear();
             links = new ArrayList<>(dmLinks.values());
@@ -1508,14 +1515,9 @@ public class GroupController {
         closeQuietly(ss);
         closeQuietly(inbox);
         if (ip != null) ip.close();
-        boolean stopRouter = i2pRouterStarted;
-        i2pRouterStarted = false;
-        if (stopRouter) {
-            I2pRouterService.stop(app);
-            long closeDeadline = System.currentTimeMillis() + 2500L;
-            while (samPortOpen() && System.currentTimeMillis() < closeDeadline) {
-                try { Thread.sleep(100L); } catch (InterruptedException ignored) {}
-            }
+        if (i2pRouterStarted) {
+            i2pRouterStarted = false;
+            stopI2pRouterAsync();
         }
         for (Peer p : plist) p.close();
         for (DmLink link : links) link.peer.close();
@@ -1525,14 +1527,6 @@ public class GroupController {
         stopSyncListener();
         teardownTor();
         if (w != null) w.interrupt();
-        if (w != null && w != Thread.currentThread()) {
-            try { w.join(3000); } catch (InterruptedException ignored) {}
-        }
-        synchronized (lock) {
-            if (worker == w && (w == null || !w.isAlive() || w == Thread.currentThread())) {
-                worker = null;
-            }
-        }
     }
 
     // ---- 群主 ----
@@ -1548,7 +1542,7 @@ public class GroupController {
             // 先加载群状态，I2P 可以与 Tor 引导并行；I2P 入站需要成员表已有内容。
             loadHostState(hostFpr, hostName);
             startI2pEarly(store);
-            waitAnyTransportReady();
+            waitAnyTransportReady(epoch);
             Diag.log(app, "host tor ready");
             String onion = "";
             if (torSocksPort > 0) {
@@ -1582,7 +1576,7 @@ public class GroupController {
             postChanged();
 
             ss.setSoTimeout(500);
-            while (!stopRequested) {
+            while (!stopRequested && runEpoch.get() == epoch) {
                 Socket s;
                 try {
                     s = ss.accept();
@@ -1596,9 +1590,9 @@ public class GroupController {
             }
         } catch (Throwable e) {
             Diag.log(app, "runHost EX " + Log.getStackTraceString(e));
-            if (!stopRequested) setError(safeMessage(e));
+            if (!stopRequested && runEpoch.get() == epoch) setError(safeMessage(e));
         } finally {
-            closePeers();
+            if (runEpoch.get() == epoch) closePeers();
             closeQuietly(ss);
             main.post(() -> {
                 if (runEpoch.get() == epoch) teardownTor();
@@ -1938,7 +1932,7 @@ public class GroupController {
                 }
             }
             startI2pEarly(store);
-            waitAnyTransportReady();
+            waitAnyTransportReady(epoch);
             String selfOnion = torSocksPort > 0 ? readOnionHostname() : "";
             synchronized (lock) { myOnion = selfOnion; }
             startAuxThreads(store, epoch);
@@ -1947,7 +1941,7 @@ public class GroupController {
             Diag.log(app, "join tor ready");
             boolean everConnected = false;
             long i2pWaitDeadline = System.currentTimeMillis() + 90000L;
-            while (!stopRequested) {
+            while (!stopRequested && runEpoch.get() == epoch) {
                 synchronized (lock) {
                     status = everConnected ? "reconnecting" : "connecting";
                     error = null;
@@ -2011,12 +2005,14 @@ public class GroupController {
             }
         } catch (Throwable e) {
             Diag.log(app, "runJoin EX " + Log.getStackTraceString(e));
-            if (!stopRequested) setError(safeMessage(e));
+            if (!stopRequested && runEpoch.get() == epoch) setError(safeMessage(e));
         } finally {
-            Peer cp;
+            Peer cp = null;
             synchronized (lock) {
-                cp = clientPeer;
-                clientPeer = null;
+                if (runEpoch.get() == epoch) {
+                    cp = clientPeer;
+                    clientPeer = null;
+                }
             }
             if (cp != null) cp.close();
             main.post(() -> {
@@ -3480,9 +3476,23 @@ public class GroupController {
         if (ip != null) ip.close();
         if (i2pRouterStarted) {
             i2pRouterStarted = false;
-            I2pRouterService.stop(app);
+            stopI2pRouterAsync();
         }
         postChanged();
+    }
+
+    /** 停止内置 i2pd 后，在后台等待 SAM 端口释放；不在 UI/会话线程阻塞。 */
+    private void stopI2pRouterAsync() {
+        i2pPortReleasing = true;
+        I2pRouterService.stop(app);
+        new Thread(() -> {
+            long deadline = System.currentTimeMillis() + 4000L;
+            while (samPortOpen() && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(100L); } catch (InterruptedException ignored) { break; }
+            }
+            i2pPortReleasing = false;
+            postChanged();
+        }, "sc-i2p-stop-wait").start();
     }
 
     /** 节点运行时重启 I2P：关闭当前会话和内置路由，再重新创建收件箱会话。 */
@@ -3540,6 +3550,14 @@ public class GroupController {
         I2pSam sam = null;
         boolean startedRouter = false;
         try {
+            // 上一次停止的旧 i2pd 可能还在退出；后台等端口释放后再探测，避免把旧进程当外部 SAM。
+            long releaseDeadline = System.currentTimeMillis() + 4000L;
+            while (i2pPortReleasing && System.currentTimeMillis() < releaseDeadline
+                    && !stopRequested && gen == i2pGeneration) {
+                try { Thread.sleep(100L); } catch (InterruptedException ie) {
+                    throw new Exception("I2P 启动被中断");
+                }
+            }
             // 外部 SAM 与内置 i2pd 是等价路径；没有外部 SAM 时启动内置路由。
             if (!samPortOpen()) {
                 I2pRouterService.clearStatus(app);
@@ -4783,10 +4801,10 @@ public class GroupController {
      * 等待 Tor 或 I2P 任意一条通道就绪；两者是平级通道，不要求先等 Tor。
      * 若其中一条仍在启动且另一条已可用，立即放行，后续连接自行选择可用通道。
      */
-    private void waitAnyTransportReady() throws Exception {
+    private void waitAnyTransportReady(long epoch) throws Exception {
         if (torLatch == null) throw new Exception("节点尚未启动");
         long deadline = System.currentTimeMillis() + TOR_TIMEOUT_SECONDS * 1000L;
-        while (!stopRequested) {
+        while (!stopRequested && runEpoch.get() == epoch) {
             boolean torReady;
             boolean i2pReady;
             synchronized (lock) {
