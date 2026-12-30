@@ -122,6 +122,7 @@ public final class MainFrame {
     private JDialog settingsDialog;
     private JDialog updateProgressDialog;
     private boolean updateChecking;
+    private boolean updateCheckedWithTor;
 
     private final Map<String, Conversation> conversations = new LinkedHashMap<>();
     private String currentKey = null;   // null until first refresh; "" is the home/card view
@@ -325,6 +326,12 @@ public final class MainFrame {
 
     private void refreshNow() {
         if (exiting || root == null) return;
+        if (!updateCheckedWithTor && core.isTorReady()) {
+            updateCheckedWithTor = true;
+            Timer timer = new Timer(1500, e -> checkForUpdates(true));
+            timer.setRepeats(false);
+            timer.start();
+        }
         List<Conversation> fresh = core.getConversations();
         conversations.clear();
         for (Conversation c : fresh) conversations.put(c.key, c);
